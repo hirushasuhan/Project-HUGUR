@@ -28,11 +28,11 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from research import ephemeral_policy
 from research.data_verifier import DataVerifier
@@ -50,6 +50,8 @@ DEFAULT_RAG_CHAR_BUDGET = 12000
 DEFAULT_CHUNK_SIZE = 1200
 DEFAULT_CHUNK_OVERLAP = 200
 DEFAULT_TOP_K = 6
+_REINDEX_DOC_PAGE_SIZE = 32
+_REINDEX_EMBED_BATCH_SIZE = 16
 
 EmbedFn = Callable[[list[str]], tuple[list[list[float]] | None, str]]
 
@@ -165,6 +167,19 @@ class _CachedDocVectors:
     np_matrix: Any
     has_invalid_blobs: bool
     byte_size: int
+
+
+@dataclass(slots=True)
+class _PendingReindexDoc:
+    doc_id: str
+    collection_id: str | None
+    mode: Literal["rechunk", "reembed"]
+    texts: list[str]
+    items: list[Any]
+    vectors: list[list[float] | None]
+    embedded_count: int = 0
+    embed_model_used: str = ""
+    failed: bool = False
 
 
 def _is_vectorized_numpy(np_mod: Any) -> bool:
@@ -1546,257 +1561,241 @@ class LocalRAGStore:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _fetch_reindex_doc_page(
+        conn: sqlite3.Connection,
+        norm_col_id: str | None,
+        rechunk_requested: bool,
+        cursor: tuple[float, str] | None,
+        page_size: int = _REINDEX_DOC_PAGE_SIZE,
+    ) -> list[sqlite3.Row]:
+        col = "source_text" if rechunk_requested else "'' AS source_text"
+        where: list[str] = ["collection_id = ?"] if norm_col_id is not None else []
+        params: list[Any] = [norm_col_id] if norm_col_id is not None else []
+        if cursor is not None:
+            where.append("(created_at > ? OR (created_at = ? AND id > ?))")
+            params.extend((cursor[0], cursor[0], cursor[1]))
+        w = f"WHERE {' AND '.join(where)} " if where else ""
+        sql = f"SELECT id, collection_id, created_at, {col} FROM documents {w}ORDER BY created_at ASC, id ASC LIMIT ?"
+        return conn.execute(sql, [*params, page_size]).fetchall()
+
+    def _commit_reindex_batch(
+        self, conn: sqlite3.Connection, ready_docs: Sequence[_PendingReindexDoc]
+    ) -> tuple[int, int, int, str, bool]:
+        prepared: list[tuple[_PendingReindexDoc, list[tuple[Any, ...]], int]] = []
+        for doc in ready_docs:
+            mdl = doc.embed_model_used
+            if doc.mode == "rechunk":
+                crows: list[tuple[Any, ...]] = []
+                emb_n = 0
+                for idx, d in enumerate(doc.items):
+                    vec = None if doc.failed else doc.vectors[idx]
+                    n = _vector_norm(vec) if vec else 0.0
+                    blob = _pack_vector(vec) if vec and n > 0.0 else None
+                    ok = vec is not None and blob is not None
+                    emb_n += int(ok)
+                    dim, nv, em = (len(vec), n, mdl) if ok and vec else (0, 0.0, "")
+                    r1 = (doc.doc_id, d.chunk_index, d.heading, d.text, d.char_start)
+                    crows.append((*r1, d.char_end, d.token_est, blob, dim, nv, em))
+                prepared.append((doc, crows, emb_n))
+            elif not doc.failed and mdl:
+                urows: list[tuple[Any, ...]] = []
+                for cid, vec in zip(doc.items, doc.vectors, strict=True):
+                    n = _vector_norm(vec) if vec else 0.0
+                    if not vec or n <= 0.0:
+                        urows.clear()
+                        break
+                    urows.append((_pack_vector(vec), len(vec), n, mdl, cid))
+                if urows:
+                    prepared.append((doc, urows, len(urows)))
+        if not prepared:
+            return 0, 0, 0, "", False
+        now, rc, tc, re_c, last_model = time.time(), 0, 0, 0, ""
+        committed: list[str] = []
+        cols: set[str] = set()
+        ins_sql = "INSERT INTO chunks(doc_id, chunk_index, heading, text, char_start, char_end, token_est, embedding, embedding_dim, embedding_norm, embedding_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        u_doc = "UPDATE documents SET chunk_count = ?, embedding_model = ?, updated_at = ? WHERE id = ?"
+        u_emb = "UPDATE documents SET embedding_model = ?, updated_at = ? WHERE id = ?"
+        u_chk = "UPDATE chunks SET embedding = ?, embedding_dim = ?, embedding_norm = ?, embedding_model = ? WHERE id = ?"
+        u_col = "UPDATE collections SET updated_at = ? WHERE id = ?"
+        q_sel = "SELECT 1 FROM documents WHERE id = ?"
+        with self._lock:
+            self._before_internal_write_locked()
+            try:
+                for doc, rows, emb_n in prepared:
+                    did, mdl = doc.doc_id, doc.embed_model_used
+                    if doc.mode == "rechunk":
+                        if not conn.execute(q_sel, (did,)).fetchone():
+                            continue
+                        conn.execute("DELETE FROM chunks WHERE doc_id = ?", (did,))
+                        conn.executemany(ins_sql, rows)
+                        em = mdl if emb_n == len(doc.items) else ""
+                        conn.execute(u_doc, (len(doc.items), em, now, did))
+                        rc, tc = rc + 1, tc + len(doc.items)
+                        last_model = mdl if mdl and emb_n > 0 else last_model
+                    else:
+                        if conn.execute(u_emb, (mdl, now, did)).rowcount == 0:
+                            continue
+                        conn.executemany(u_chk, rows)
+                        last_model = mdl
+                    committed.append(did)
+                    if doc.collection_id:
+                        cols.add(doc.collection_id)
+                    re_c += emb_n
+                if not committed:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    return 0, 0, 0, "", False
+                if cols:
+                    conn.executemany(u_col, [(now, c) for c in cols])
+                conn.commit()
+                self._after_internal_write_locked(committed)
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+        return rc, tc, re_c, last_model, True
+
     def reindex(
         self,
         embed_fn: EmbedFn | None = None,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
         collection_id: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Re-embed all stored chunks with the active embedding model and re-chunk
-        documents that have stored source_text when chunk parameters are supplied.
-        """
-        rechunk_requested = chunk_size is not None
-        resolved_chunk_size = int(chunk_size) if chunk_size is not None else 0
-        resolved_chunk_overlap = int(chunk_overlap) if chunk_overlap is not None else 0
-        if rechunk_requested:
-            if resolved_chunk_size < 1:
-                raise ValueError("chunk_size must be a positive integer.")
-            if (
-                resolved_chunk_overlap < 0
-                or resolved_chunk_overlap >= resolved_chunk_size
-            ):
-                raise ValueError("chunk_overlap must be >= 0 and less than chunk_size.")
-
-        norm_col_id = (collection_id or "").strip() or None
-        with self._lock:
-            conn = self._connect()
-            try:
-                if norm_col_id is not None:
-                    doc_rows = conn.execute(
-                        "SELECT id, collection_id, filename, source_text "
-                        "FROM documents WHERE collection_id = ? ORDER BY created_at ASC",
-                        (norm_col_id,),
-                    ).fetchall()
-                else:
-                    doc_rows = conn.execute(
-                        "SELECT id, collection_id, filename, source_text "
-                        "FROM documents ORDER BY created_at ASC"
-                    ).fetchall()
-            finally:
-                conn.close()
-
-        batch_embed_fn = (
-            _prepare_batch_embed_fn(embed_fn) if callable(embed_fn) else None
-        )
-        documents_processed = 0
-        documents_rechunked = 0
-        chunks_reembedded = 0
-        total_chunks = 0
-        last_embed_model = ""
-        touched_collections: set[str] = set()
-
-        for drow in doc_rows:
-            doc_id = str(drow["id"])
-            doc_col_id = str(drow["collection_id"] or "").strip() or None
-            source_text = str(drow["source_text"] or "").strip()
-            documents_processed += 1
-
-            if rechunk_requested and source_text:
-                drafts = chunk_document_text(
-                    source_text,
-                    chunk_size=resolved_chunk_size,
-                    chunk_overlap=resolved_chunk_overlap,
-                )
-                if not drafts:
-                    continue
-                vectors: list[list[float]] | None = None
-                embed_model_used = ""
-                if batch_embed_fn is not None:
-                    try:
-                        vectors, embed_model_used = _compute_embeddings_in_batches(
-                            [d.text for d in drafts], batch_embed_fn
-                        )
-                        embed_model_used = (embed_model_used or "").strip()
-                    except Exception:
-                        _log.debug(
-                            "local_rag.reindex: embedding failed during re-chunk for %s",
-                            doc_id,
-                            exc_info=True,
-                        )
-                        vectors = None
-                        embed_model_used = ""
-
-                now = time.time()
-                chunk_rows = []
-                embedded_for_doc = 0
-                for idx, draft in enumerate(drafts):
-                    emb_blob: bytes | None = None
-                    emb_dim = 0
-                    emb_norm = 0.0
-                    if vectors is not None and idx < len(vectors) and vectors[idx]:
-                        vec = vectors[idx]
-                        norm = _vector_norm(vec)
-                        if norm > 0.0:
-                            emb_blob = _pack_vector(vec)
-                            emb_dim = len(vec)
-                            emb_norm = norm
-                            embedded_for_doc += 1
-                    chunk_rows.append(
-                        (
-                            doc_id,
-                            draft.chunk_index,
-                            draft.heading,
-                            draft.text,
-                            draft.char_start,
-                            draft.char_end,
-                            draft.token_est,
-                            emb_blob,
-                            emb_dim,
-                            emb_norm,
-                            embed_model_used if emb_blob is not None else "",
-                        )
-                    )
-                with self._lock:
-                    self._before_internal_write_locked()
-                    conn = self._connect()
-                    try:
-                        exists = conn.execute(
-                            "SELECT 1 FROM documents WHERE id = ?", (doc_id,)
-                        ).fetchone()
-                        if not exists:
-                            continue
-                        conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
-                        conn.executemany(
-                            """
-                            INSERT INTO chunks(
-                                doc_id, chunk_index, heading, text,
-                                char_start, char_end, token_est,
-                                embedding, embedding_dim, embedding_norm, embedding_model
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            chunk_rows,
-                        )
-                        conn.execute(
-                            "UPDATE documents SET chunk_count = ?, embedding_model = ?, updated_at = ? WHERE id = ?",
-                            (
-                                len(drafts),
-                                embed_model_used
-                                if embedded_for_doc == len(drafts)
-                                else "",
-                                now,
-                                doc_id,
-                            ),
-                        )
-                        if doc_col_id:
-                            touched_collections.add(doc_col_id)
-                        conn.commit()
-                        self._after_internal_write_locked([doc_id])
-                    finally:
-                        conn.close()
-                documents_rechunked += 1
-                total_chunks += len(drafts)
-                chunks_reembedded += embedded_for_doc
-                if embed_model_used and embedded_for_doc > 0:
-                    last_embed_model = embed_model_used
-                continue
-
-            # Re-embed existing chunks for documents without stored source_text (or when not re-chunking)
-            with self._lock:
-                conn = self._connect()
-                try:
-                    crows = conn.execute(
-                        "SELECT id, text FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
-                        (doc_id,),
-                    ).fetchall()
-                finally:
-                    conn.close()
-            total_chunks += len(crows)
-            if not crows or batch_embed_fn is None:
-                continue
-
-            chunk_pairs = [(int(r["id"]), str(r["text"])) for r in crows]
-            try:
-                vecs, model_used = _compute_embeddings_in_batches(
-                    [p[1] for p in chunk_pairs], batch_embed_fn
-                )
-                model_used = (model_used or "").strip()
-            except Exception:
-                _log.debug(
-                    "local_rag.reindex: embedding failed for %s",
-                    doc_id,
-                    exc_info=True,
-                )
-                continue
-
-            if vecs is None or len(vecs) != len(chunk_pairs) or not model_used:
-                continue
-
-            update_rows: list[tuple[bytes, int, float, str, int]] = []
-            valid_all = True
-            for (cid, _txt), vec in zip(chunk_pairs, vecs, strict=True):
-                if not vec:
-                    valid_all = False
-                    break
-                norm = _vector_norm(vec)
-                if norm <= 0.0:
-                    valid_all = False
-                    break
-                update_rows.append((_pack_vector(vec), len(vec), norm, model_used, cid))
-            if not valid_all:
-                continue
-
-            now = time.time()
-            with self._lock:
-                self._before_internal_write_locked()
-                conn = self._connect()
-                try:
-                    cur = conn.execute(
-                        "UPDATE documents SET embedding_model = ?, updated_at = ? WHERE id = ?",
-                        (model_used, now, doc_id),
-                    )
-                    if cur.rowcount == 0:
-                        continue
-                    conn.executemany(
-                        """
-                        UPDATE chunks
-                        SET embedding = ?, embedding_dim = ?, embedding_norm = ?, embedding_model = ?
-                        WHERE id = ?
-                        """,
-                        update_rows,
-                    )
-                    if doc_col_id:
-                        touched_collections.add(doc_col_id)
-                    conn.commit()
-                    self._after_internal_write_locked([doc_id])
-                finally:
-                    conn.close()
-            chunks_reembedded += len(update_rows)
-            last_embed_model = model_used
-
-        if touched_collections:
-            now = time.time()
-            with self._lock:
-                self._before_internal_write_locked()
-                conn = self._connect()
-                try:
-                    conn.executemany(
-                        "UPDATE collections SET updated_at = ? WHERE id = ?",
-                        [(now, cid) for cid in touched_collections],
-                    )
-                    conn.commit()
-                    self._after_internal_write_locked([])
-                finally:
-                    conn.close()
-
-        return {
-            "documents_processed": documents_processed,
-            "documents_rechunked": documents_rechunked,
-            "chunks_reembedded": chunks_reembedded,
-            "total_chunks": total_chunks,
-            "embedding_model": last_embed_model,
-            "retrieval_mode": "vector" if last_embed_model else "fts5_bm25",
+        """Re-embed stored chunks and re-chunk source_text in streamed batches."""
+        rechunk_req = chunk_size is not None
+        r_size, r_overlap = int(chunk_size or 0), int(chunk_overlap or 0)
+        if rechunk_req and r_size < 1:
+            raise ValueError("chunk_size must be a positive integer.")
+        if rechunk_req and not (0 <= r_overlap < r_size):
+            raise ValueError("chunk_overlap must be >= 0 and less than chunk_size.")
+        norm_col = (collection_id or "").strip() or None
+        b_embed = _prepare_batch_embed_fn(embed_fn) if callable(embed_fn) else None
+        bsz, psz = _REINDEX_EMBED_BATCH_SIZE, _REINDEX_DOC_PAGE_SIZE
+        stats = {
+            "documents_processed": 0,
+            "documents_rechunked": 0,
+            "chunks_reembedded": 0,
+            "total_chunks": 0,
         }
+        last_model = ""
+        embed_q: deque[tuple[_PendingReindexDoc, int, str]] = deque()
+        ready_q: list[_PendingReindexDoc] = []
+        conn = self._connect()
+        P = _PendingReindexDoc
+
+        def _try_embed(txts: list[str]) -> tuple[list[list[float]] | None, str]:
+            assert b_embed is not None
+            try:
+                v, m = _compute_embeddings_in_batches(txts, b_embed, batch_size=bsz)
+                return v, (m or "").strip()
+            except Exception:
+                _log.debug("local_rag.reindex: embedding call failed", exc_info=True)
+                return None, ""
+
+        def _flush() -> None:
+            nonlocal last_model
+            if not ready_q:
+                return
+            batch, ready_q[:] = list(ready_q), []
+            stats["documents_processed"] += len(batch)
+            rc, tc, re_c, mdl, ok = self._commit_reindex_batch(conn, batch)
+            stats["documents_rechunked"] += rc
+            stats["total_chunks"] += tc
+            stats["chunks_reembedded"] += re_c
+            last_model = mdl or last_model
+            if ok and progress_callback is not None:
+                try:
+                    progress_callback(dict(stats))
+                except Exception:
+                    _log.debug("local_rag.reindex: callback failed", exc_info=True)
+
+        def _drain(*, flush_all: bool) -> None:
+            nonlocal embed_q
+            while b_embed and embed_q and (flush_all or len(embed_q) >= bsz):
+                sl = [embed_q.popleft() for _ in range(min(len(embed_q), bsz))]
+                vecs, mdl = _try_embed([it[2] for it in sl])
+                ready: list[_PendingReindexDoc] = []
+                if vecs is not None and len(vecs) == len(sl):
+                    for (pd, cidx, _), vec in zip(sl, vecs, strict=True):
+                        pd.vectors[cidx] = vec
+                        pd.embedded_count += 1
+                        pd.embed_model_used = mdl or pd.embed_model_used
+                        if pd.embedded_count == len(pd.texts):
+                            ready.append(pd)
+                else:
+                    aff = list({p.doc_id: p for p, _, _ in sl}.values())
+                    seen = {p.doc_id for p in aff}
+                    embed_q = deque(it for it in embed_q if it[0].doc_id not in seen)
+                    for pd in aff:
+                        dv, dm = _try_embed(pd.texts)
+                        ok = dv is not None and len(dv) == len(pd.texts)
+                        pd.vectors = list(dv) if ok and dv else [None] * len(pd.texts)
+                        pd.embed_model_used = dm if ok else ""
+                        pd.failed, pd.embedded_count = not ok, len(pd.texts)
+                        ready.append(pd)
+                ready_q.extend(ready)
+                _flush()
+
+        try:
+            cursor: tuple[float, str] | None = None
+            while True:
+                with self._lock:
+                    page = self._fetch_reindex_doc_page(
+                        conn, norm_col, rechunk_req, cursor
+                    )
+                    if not page:
+                        break
+                    cursor = (float(page[-1]["created_at"]), str(page[-1]["id"]))
+                    re_ids = [
+                        str(r["id"])
+                        for r in page
+                        if not (rechunk_req and str(r["source_text"] or "").strip())
+                    ]
+                    by_doc: dict[str, list[tuple[int, str]]] = {d: [] for d in re_ids}
+                    if re_ids:
+                        ph = ",".join("?" for _ in re_ids)
+                        q = f"SELECT id, doc_id, text FROM chunks WHERE doc_id IN ({ph}) ORDER BY doc_id ASC, chunk_index ASC"
+                        for r in conn.execute(q, re_ids).fetchall():
+                            by_doc[r["doc_id"]].append((int(r["id"]), str(r["text"])))
+                for drow in page:
+                    did, src = str(drow["id"]), str(drow["source_text"] or "").strip()
+                    col = str(drow["collection_id"] or "").strip() or None
+                    pdoc: _PendingReindexDoc | None = None
+                    if rechunk_req and src:
+                        dr = chunk_document_text(src, r_size, r_overlap)
+                        if dr:
+                            ts = [str(d.text) for d in dr]
+                            pdoc = P(did, col, "rechunk", ts, dr, [None] * len(ts))
+                        else:
+                            stats["documents_processed"] += 1
+                    else:
+                        cp = by_doc.get(did, [])
+                        stats["total_chunks"] += len(cp)
+                        if cp and b_embed is not None:
+                            ts, ids = [t for _, t in cp], [c for c, _ in cp]
+                            pdoc = P(did, col, "reembed", ts, ids, [None] * len(ts))
+                        else:
+                            stats["documents_processed"] += 1
+                    if pdoc is None:
+                        continue
+                    if b_embed is None:
+                        ready_q.append(pdoc)
+                        if len(ready_q) >= psz:
+                            _flush()
+                    else:
+                        embed_q.extend((pdoc, i, t) for i, t in enumerate(pdoc.texts))
+                        _drain(flush_all=False)
+                if len(page) < psz:
+                    break
+            _drain(flush_all=True)
+            _flush()
+        finally:
+            conn.close()
+        mode = "vector" if last_model else "fts5_bm25"
+        return {**stats, "embedding_model": last_model, "retrieval_mode": mode}
 
     # --------------------------------------------------------------- Retrieval
     def retrieve(

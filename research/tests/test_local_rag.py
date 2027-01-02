@@ -4458,6 +4458,392 @@ class TestGlobalRagSettingsAndReindex(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_reindex_batches_embeddings_and_reuses_single_connection(self):
+        col = self.store.create_collection("Batch Bench")
+        base_text = "# Heading\n" + (
+            "Local RAG batching regression test paragraph content. " * 9
+        )
+        for idx in range(100):
+            self.store.index_document(
+                filename=f"batch_doc_{idx:03d}.md",
+                text=f"{base_text} doc-{idx}",
+                file_type="md",
+                collection_id=col["id"],
+                chunk_size=300,
+                chunk_overlap=50,
+                embed_fn=None,
+            )
+
+        class _CountingConn:
+            def __init__(self, real_conn: sqlite3.Connection):
+                self._real = real_conn
+                self.commits = 0
+
+            def commit(self):
+                self.commits += 1
+                return self._real.commit()
+
+            def __getattr__(self, name: str):
+                return getattr(self._real, name)
+
+        def _run_instrumented(
+            chunk_size: int | None,
+            chunk_overlap: int | None,
+            model_name: str,
+        ):
+            connects = 0
+            conns: list[_CountingConn] = []
+            orig_connect = self.store._connect
+
+            def _wrapped_connect():
+                nonlocal connects
+                connects += 1
+                wrapped = _CountingConn(orig_connect())
+                conns.append(wrapped)
+                return wrapped
+
+            rpc_sizes: list[int] = []
+
+            def _mock_embed(texts: list[str]):
+                rpc_sizes.append(len(texts))
+                return ([[0.6, 0.8] for _ in texts], model_name)
+
+            with mock.patch.object(
+                self.store, "_connect", side_effect=_wrapped_connect
+            ):
+                summary = self.store.reindex(
+                    embed_fn=_mock_embed,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                    collection_id=col["id"],
+                )
+            total_commits = sum(c.commits for c in conns)
+            return summary, rpc_sizes, connects, total_commits
+
+        # Re-chunk path: 100 two-chunk docs = 200 chunks -> 13 RPCs, 1 connection, 13 commits
+        rechunk_summary, rechunk_rpcs, rechunk_conns, rechunk_commits = (
+            _run_instrumented(300, 50, "batch-embed-v1")
+        )
+        self.assertEqual(rechunk_summary["documents_processed"], 100)
+        self.assertEqual(rechunk_summary["documents_rechunked"], 100)
+        self.assertEqual(rechunk_summary["total_chunks"], 200)
+        self.assertEqual(rechunk_summary["chunks_reembedded"], 200)
+        self.assertEqual(rechunk_summary["embedding_model"], "batch-embed-v1")
+        self.assertEqual(rechunk_summary["retrieval_mode"], "vector")
+        self.assertEqual(len(rechunk_rpcs), 13)
+        self.assertEqual(sum(rechunk_rpcs), 200)
+        self.assertEqual(rechunk_conns, 1)
+        self.assertEqual(rechunk_commits, 13)
+
+        # Re-embed-only path: 100 two-chunk docs = 200 chunks -> 13 RPCs, 1 connection, 13 commits
+        reembed_summary, reembed_rpcs, reembed_conns, reembed_commits = (
+            _run_instrumented(None, None, "batch-embed-v2")
+        )
+        self.assertEqual(reembed_summary["documents_processed"], 100)
+        self.assertEqual(reembed_summary["documents_rechunked"], 0)
+        self.assertEqual(reembed_summary["total_chunks"], 200)
+        self.assertEqual(reembed_summary["chunks_reembedded"], 200)
+        self.assertEqual(reembed_summary["embedding_model"], "batch-embed-v2")
+        self.assertEqual(reembed_summary["retrieval_mode"], "vector")
+        self.assertEqual(len(reembed_rpcs), 13)
+        self.assertEqual(sum(reembed_rpcs), 200)
+        self.assertEqual(reembed_conns, 1)
+        self.assertEqual(reembed_commits, 13)
+
+    def test_reindex_mixed_rechunk_and_legacy_share_embedding_batches(self):
+        col = self.store.create_collection("Mixed Batch")
+        base_text = "# Section\n" + (
+            "Shared embedding batch across modern and legacy docs. " * 9
+        )
+        modern_ids: list[str] = []
+        legacy_ids: list[str] = []
+        for idx in range(5):
+            doc = self.store.index_document(
+                filename=f"modern_{idx}.md",
+                text=f"{base_text} modern-{idx}",
+                file_type="md",
+                collection_id=col["id"],
+                chunk_size=300,
+                chunk_overlap=50,
+                embed_fn=None,
+            )
+            modern_ids.append(doc["id"])
+        for idx in range(3):
+            doc = self.store.index_document(
+                filename=f"legacy_{idx}.md",
+                text=f"{base_text} legacy-{idx}",
+                file_type="md",
+                collection_id=col["id"],
+                chunk_size=300,
+                chunk_overlap=50,
+                embed_fn=None,
+            )
+            legacy_ids.append(doc["id"])
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.executemany(
+                "UPDATE documents SET source_text = '' WHERE id = ?",
+                [(doc_id,) for doc_id in legacy_ids],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        rpc_sizes: list[int] = []
+
+        def _mock_embed(texts: list[str]):
+            rpc_sizes.append(len(texts))
+            return ([[0.6, 0.8] for _ in texts], "mixed-embed-v1")
+
+        summary = self.store.reindex(
+            embed_fn=_mock_embed,
+            chunk_size=300,
+            chunk_overlap=50,
+            collection_id=col["id"],
+        )
+        # 5 modern * 2 chunks + 3 legacy * 2 chunks = 16 chunks in 1 shared RPC
+        self.assertEqual(rpc_sizes, [16])
+        self.assertEqual(summary["documents_processed"], 8)
+        self.assertEqual(summary["documents_rechunked"], 5)
+        self.assertEqual(summary["total_chunks"], 16)
+        self.assertEqual(summary["chunks_reembedded"], 16)
+        self.assertEqual(summary["embedding_model"], "mixed-embed-v1")
+        for doc_id in modern_ids + legacy_ids:
+            doc = self.store.get_document(doc_id)
+            assert doc is not None
+            self.assertEqual(doc["embedding_model"], "mixed-embed-v1")
+
+    def test_reindex_isolates_single_document_embedding_failure_in_batch(self):
+        col = self.store.create_collection("Failure Isolation")
+        doc_ok_1 = self.store.index_document(
+            filename="healthy_1.md",
+            text="# Healthy 1\nValid content alpha.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        doc_poison = self.store.index_document(
+            filename="poison.md",
+            text="# Poison\nPOISON_TOKEN triggers embedding failure.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        doc_ok_2 = self.store.index_document(
+            filename="healthy_2.md",
+            text="# Healthy 2\nValid content beta.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+
+        # Case 1: Exception raised on batch containing poison doc during re-chunk
+        def _raising_embed(texts: list[str]):
+            if any("POISON_TOKEN" in t for t in texts):
+                raise RuntimeError("simulated embedding RPC failure")
+            return ([[0.6, 0.8] for _ in texts], "iso-model-v1")
+
+        summary_rechunk = self.store.reindex(
+            embed_fn=_raising_embed,
+            chunk_size=400,
+            chunk_overlap=50,
+            collection_id=col["id"],
+        )
+        self.assertEqual(summary_rechunk["documents_processed"], 3)
+        self.assertEqual(summary_rechunk["documents_rechunked"], 3)
+        self.assertEqual(summary_rechunk["total_chunks"], 3)
+        self.assertEqual(summary_rechunk["chunks_reembedded"], 2)
+        self.assertEqual(summary_rechunk["embedding_model"], "iso-model-v1")
+        self.assertEqual(summary_rechunk["retrieval_mode"], "vector")
+
+        d1 = self.store.get_document(doc_ok_1["id"])
+        dp = self.store.get_document(doc_poison["id"])
+        d2 = self.store.get_document(doc_ok_2["id"])
+        assert d1 is not None and dp is not None and d2 is not None
+        self.assertEqual(d1["embedding_model"], "iso-model-v1")
+        self.assertEqual(dp["embedding_model"], "")
+        self.assertEqual(d2["embedding_model"], "iso-model-v1")
+
+        # Case 2: Invalid vector count on batch containing poison doc during re-embed-only
+        def _short_vector_embed(texts: list[str]):
+            if any("POISON_TOKEN" in t for t in texts):
+                return ([], "iso-model-v2")
+            return ([[0.8, 0.6] for _ in texts], "iso-model-v2")
+
+        summary_reembed = self.store.reindex(
+            embed_fn=_short_vector_embed,
+            chunk_size=None,
+            chunk_overlap=None,
+            collection_id=col["id"],
+        )
+        self.assertEqual(summary_reembed["documents_processed"], 3)
+        self.assertEqual(summary_reembed["documents_rechunked"], 0)
+        self.assertEqual(summary_reembed["total_chunks"], 3)
+        self.assertEqual(summary_reembed["chunks_reembedded"], 2)
+        self.assertEqual(summary_reembed["embedding_model"], "iso-model-v2")
+        d1_after = self.store.get_document(doc_ok_1["id"])
+        dp_after = self.store.get_document(doc_poison["id"])
+        d2_after = self.store.get_document(doc_ok_2["id"])
+        assert d1_after is not None and dp_after is not None and d2_after is not None
+        self.assertEqual(d1_after["embedding_model"], "iso-model-v2")
+        self.assertEqual(dp_after["embedding_model"], "")
+        self.assertEqual(d2_after["embedding_model"], "iso-model-v2")
+
+    def test_reindex_handles_concurrent_document_deletion_without_holding_lock(self):
+        col = self.store.create_collection("Concurrent Delete")
+        doc_keep = self.store.index_document(
+            filename="keep.md",
+            text="# Keep\nDocument that stays in the store.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        doc_drop_rechunk = self.store.index_document(
+            filename="drop_rechunk.md",
+            text="# Drop Rechunk\nDocument deleted during re-chunk embedding.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        deleted_flag = {"done": False, "lock_free": False}
+
+        def _embed_and_delete(target_id: str, model_name: str):
+            def _fn(texts: list[str]):
+                if not deleted_flag["done"]:
+                    deleted_flag["done"] = True
+                    # Delete on a separate thread to prove self._lock is NOT held during RPC
+                    err: list[BaseException] = []
+
+                    def _worker():
+                        try:
+                            acquired = self.store._lock.acquire(timeout=2.0)
+                            deleted_flag["lock_free"] = acquired
+                            if acquired:
+                                self.store._lock.release()
+                            self.store.delete_document(target_id)
+                        except BaseException as exc:  # pragma: no cover
+                            err.append(exc)
+
+                    t = threading.Thread(target=_worker)
+                    t.start()
+                    t.join(timeout=5.0)
+                    self.assertFalse(t.is_alive(), "Worker deadlocked on self._lock")
+                    self.assertEqual(err, [])
+                return ([[0.6, 0.8] for _ in texts], model_name)
+
+            return _fn
+
+        summary = self.store.reindex(
+            embed_fn=_embed_and_delete(doc_drop_rechunk["id"], "concurrent-v1"),
+            chunk_size=400,
+            chunk_overlap=50,
+            collection_id=col["id"],
+        )
+        self.assertTrue(deleted_flag["lock_free"])
+        self.assertEqual(summary["documents_processed"], 2)
+        self.assertEqual(summary["documents_rechunked"], 1)
+        self.assertEqual(summary["total_chunks"], 1)
+        self.assertEqual(summary["chunks_reembedded"], 1)
+        self.assertIsNone(self.store.get_document(doc_drop_rechunk["id"]))
+        kept = self.store.get_document(doc_keep["id"])
+        assert kept is not None
+        self.assertEqual(kept["embedding_model"], "concurrent-v1")
+
+        # Also verify concurrent deletion in re-embed-only path
+        doc_drop_reembed = self.store.index_document(
+            filename="drop_reembed.md",
+            text="# Drop Reembed\nDeleted during re-embed-only RPC.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        deleted_flag["done"] = False
+        deleted_flag["lock_free"] = False
+
+        summary2 = self.store.reindex(
+            embed_fn=_embed_and_delete(doc_drop_reembed["id"], "concurrent-v2"),
+            chunk_size=None,
+            chunk_overlap=None,
+            collection_id=col["id"],
+        )
+        self.assertTrue(deleted_flag["lock_free"])
+        self.assertEqual(summary2["documents_processed"], 2)
+        self.assertEqual(summary2["documents_rechunked"], 0)
+        self.assertEqual(summary2["total_chunks"], 2)
+        self.assertEqual(summary2["chunks_reembedded"], 1)
+        self.assertIsNone(self.store.get_document(doc_drop_reembed["id"]))
+        kept2 = self.store.get_document(doc_keep["id"])
+        assert kept2 is not None
+        self.assertEqual(kept2["embedding_model"], "concurrent-v2")
+
+    def test_reindex_streams_bounded_pages_in_order_and_reports_progress(self):
+        col = self.store.create_collection("Paged Progress")
+        doc_ids: list[str] = []
+        for idx in range(40):
+            doc = self.store.index_document(
+                filename=f"paged_{idx:02d}.md",
+                text=f"# Doc {idx}\nShort single chunk document number {idx}.",
+                file_type="md",
+                collection_id=col["id"],
+                embed_fn=None,
+            )
+            doc_ids.append(doc["id"])
+
+        # Force identical created_at across all 40 docs to verify (created_at ASC, id ASC) tie-breaking
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE documents SET created_at = ? WHERE collection_id = ?",
+                (1700000000.0, col["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        page_sizes: list[int] = []
+        orig_fetch_page = self.store._fetch_reindex_doc_page
+
+        def _spy_fetch_page(*args, **kwargs):
+            rows = orig_fetch_page(*args, **kwargs)
+            page_sizes.append(len(rows))
+            return rows
+
+        progress_events: list[dict] = []
+
+        with mock.patch.object(
+            self.store, "_fetch_reindex_doc_page", side_effect=_spy_fetch_page
+        ):
+            summary = self.store.reindex(
+                embed_fn=lambda texts: ([[0.6, 0.8] for _ in texts], "paged-v1"),
+                chunk_size=400,
+                chunk_overlap=50,
+                collection_id=col["id"],
+                progress_callback=lambda evt: progress_events.append(dict(evt)),
+            )
+
+        # 40 docs with page size 32 -> 2 pages: [32, 8]
+        self.assertEqual(page_sizes, [32, 8])
+        self.assertEqual(summary["documents_processed"], 40)
+        self.assertEqual(summary["documents_rechunked"], 40)
+        self.assertEqual(summary["total_chunks"], 40)
+        self.assertEqual(summary["chunks_reembedded"], 40)
+
+        # 40 single-chunk docs -> 3 batches (16, 16, 8) -> 3 progress events
+        self.assertEqual(len(progress_events), 3)
+        self.assertEqual(
+            [e["documents_processed"] for e in progress_events], [16, 32, 40]
+        )
+        self.assertEqual(
+            [e["chunks_reembedded"] for e in progress_events], [16, 32, 40]
+        )
+
+        # Verify every single tied-timestamp doc was re-indexed
+        for doc_id in doc_ids:
+            doc = self.store.get_document(doc_id)
+            assert doc is not None
+            self.assertEqual(doc["embedding_model"], "paged-v1")
+
 
 if __name__ == "__main__":
     unittest.main()
