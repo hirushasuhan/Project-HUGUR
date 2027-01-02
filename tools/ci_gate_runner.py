@@ -139,6 +139,9 @@ TOOLS_SUITE_MANIFEST: dict[str, ToolsSuiteSpec] = {
     "test_check_subprocess_win32.py": ToolsSuiteSpec(
         profiles=("python-lint",),
     ),
+    "test_check_test_sleep_ratchet.py": ToolsSuiteSpec(
+        profiles=("python-lint",),
+    ),
     "test_check_threat_model_sync.py": ToolsSuiteSpec(
         profiles=("threat-model-sync",),
     ),
@@ -263,6 +266,10 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = _derive_tools_suite_profiles(
 # Strict environment overrides applied when running targeted CI profiles so
 # missing required binaries fail closed instead of skipping.
 TOOLS_PROFILE_ENV: dict[str, dict[str, str]] = {
+    "python-lint": {
+        "HUGUR_REQUIRE_MYPY_TESTS": "1",
+        "HUGUR_REQUIRE_RUFF_TESTS": "1",
+    },
     "ui-stylelint": {"HUGUR_REQUIRE_STYLELINT_TESTS": "1"},
     "packaging-linux": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
     "packaging-win32": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
@@ -311,8 +318,8 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 4,
     },
     "tools-unit-suite": {
-        "win32": 250,
-        "linux": 250,
+        "win32": 260,
+        "linux": 260,
     },
     "js-suite": {
         "win32": 20,
@@ -2168,14 +2175,39 @@ def run_playwright_waits_guard(repo_root: Path = REPO_ROOT) -> int:
     return int(mod.main(["--repo-root", str(repo_root)]))
 
 
+def run_test_sleep_ratchet_guard(repo_root: Path = REPO_ROOT) -> int:
+    """Runs the AST non-browser test time.sleep() baseline ratchet guard."""
+    guard_path = repo_root / "tools" / "check_test_sleep_ratchet.py"
+    if not guard_path.is_file():
+        print(
+            f"FATAL: Test sleep ratchet guard not found at {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    spec = importlib.util.spec_from_file_location(
+        "check_test_sleep_ratchet", guard_path
+    )
+    if spec is None or spec.loader is None:
+        print(
+            f"FATAL: Unable to load test sleep ratchet guard from {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return int(mod.main(["--repo-root", str(repo_root)]))
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, playwright-waits, js-import-boundaries, root-unit-suite, desktop-scripts, desktop-unit-suite, "
-            "tools-suite, tools-unit-suite, js-suite, terminal-security-suite, "
-            "packaging-suite)."
+            "browser-suite, playwright-waits, test-sleep-ratchet, "
+            "js-import-boundaries, root-unit-suite, desktop-scripts, "
+            "desktop-unit-suite, tools-suite, tools-unit-suite, js-suite, "
+            "terminal-security-suite, packaging-suite)."
         )
     )
     parser.add_argument(
@@ -2187,6 +2219,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "playwright-waits",
+            "test-sleep-ratchet",
             "js-import-boundaries",
             "root-unit-suite",
             "desktop-scripts",
@@ -2287,6 +2320,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "playwright-waits":
         return run_playwright_waits_guard()
+    if args.mode == "test-sleep-ratchet":
+        return run_test_sleep_ratchet_guard()
     if args.mode == "js-import-boundaries":
         return run_js_import_boundaries_guard()
     if args.mode == "root-unit-suite":

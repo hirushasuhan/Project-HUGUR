@@ -10,10 +10,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -823,6 +825,40 @@ def _terminate_tracked_helper(pid: int) -> None:
     _terminate_pid(pid)
 
 
+def _poll_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout: float,
+    interval: float = 0.05,
+) -> bool:
+    """Poll predicate until it returns True or the bounded monotonic deadline expires."""
+    deadline = time.monotonic() + timeout
+    waiter = threading.Event()
+    while True:
+        if predicate():
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        waiter.wait(timeout=min(interval, remaining))
+
+
+def _is_http_url_closed(url: str, *, probe_timeout: float = 0.5) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=probe_timeout):
+            return False
+    except (urllib.error.URLError, OSError):
+        return True
+
+
+def _is_http_url_ready(url: str, *, probe_timeout: float = 1.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=probe_timeout) as resp:
+            return bool(resp.status == 200)
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 class TestDetachedDesktopBoundary(unittest.TestCase):
     """End-to-end and unit tests for detached desktop_hook startup handshake."""
 
@@ -909,9 +945,8 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 # the detached helper returns; wait briefly so we clean up both processes
                 # before TemporaryDirectory removes fake_repo.
                 if sys.platform == "win32":
-                    wait_deadline = time.monotonic() + 1.5
-                    while not pid_file.is_file() and time.monotonic() < wait_deadline:
-                        time.sleep(0.05)
+                    _poll_until(pid_file.is_file, timeout=1.5, interval=0.05)
+                terminated_pids: list[int] = []
                 if pid_file.is_file():
                     parts = [
                         p.strip()
@@ -922,19 +957,27 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                         try:
                             native_pid = int(parts[0])
                             _terminate_pid(native_pid)
+                            terminated_pids.append(native_pid)
                             if sys.platform == "win32" and len(parts) > 1:
-                                _terminate_pid(int(parts[1]))
+                                parent_pid = int(parts[1])
+                                _terminate_pid(parent_pid)
+                                terminated_pids.append(parent_pid)
                         except ValueError:
                             pass
                 helper_pid_file = tmp_path / "helper.pid"
                 if helper_pid_file.is_file():
                     try:
-                        _terminate_pid(
-                            int(helper_pid_file.read_text(encoding="utf-8").strip())
-                        )
+                        h_pid = int(helper_pid_file.read_text(encoding="utf-8").strip())
+                        _terminate_pid(h_pid)
+                        terminated_pids.append(h_pid)
                     except ValueError:
                         pass
-                time.sleep(0.15)
+                if terminated_pids:
+                    _poll_until(
+                        lambda: all(not _is_pid_alive(p) for p in terminated_pids),
+                        timeout=2.0,
+                        interval=0.05,
+                    )
                 desktop_hook._reap_finished_helpers()
 
     def test_browser_app_mode_keeps_bridge_alive_and_closes_on_browser_exit(
@@ -978,10 +1021,10 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
             helper_pid = 0
             try:
                 # Wait briefly for the fake browser to record its launch arguments.
-                probe_deadline = time.monotonic() + 5.0
-                while not probe_file.is_file() and time.monotonic() < probe_deadline:
-                    time.sleep(0.05)
-                self.assertTrue(probe_file.is_file(), "Fake browser did not start")
+                self.assertTrue(
+                    _poll_until(probe_file.is_file, timeout=5.0, interval=0.05),
+                    "Fake browser did not start",
+                )
                 probe_data = json.loads(probe_file.read_text(encoding="utf-8"))
                 browser_pid = int(probe_data["pid"])
                 helper_pid = int(probe_data["ppid"])
@@ -993,24 +1036,27 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 if fragment:
                     self.assertNotIn(fragment, msg)
 
-                # Acceptance criterion: bridge serves HTTP 200 when probed 0.8s after return.
-                time.sleep(0.8)
+                # Acceptance criterion: bridge serves HTTP 200 and stays alive after return.
+                self.assertTrue(
+                    _poll_until(
+                        lambda: _is_http_url_ready(f"{base_url}/"),
+                        timeout=3.0,
+                        interval=0.05,
+                    ),
+                    "Bridge did not serve HTTP 200 after launch return",
+                )
+                threading.Event().wait(timeout=0.2)
                 with urllib.request.urlopen(f"{base_url}/", timeout=3.0) as resp:
                     self.assertEqual(resp.status, 200)
 
                 # Signal the fake browser to exit and confirm bridge shuts down cleanly.
                 stop_file.write_text("stop", encoding="utf-8")
 
-                closed = False
-                close_deadline = time.monotonic() + 6.0
-                while time.monotonic() < close_deadline:
-                    try:
-                        with urllib.request.urlopen(f"{base_url}/", timeout=0.5):
-                            pass
-                    except (urllib.error.URLError, OSError):
-                        closed = True
-                        break
-                    time.sleep(0.1)
+                closed = _poll_until(
+                    lambda: _is_http_url_closed(f"{base_url}/"),
+                    timeout=6.0,
+                    interval=0.05,
+                )
                 self.assertTrue(
                     closed,
                     "Bridge socket remained open after browser exited",
@@ -1019,7 +1065,13 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 stop_file.write_text("stop", encoding="utf-8")
                 _terminate_pid(browser_pid)
                 _terminate_tracked_helper(helper_pid)
-                time.sleep(0.1)
+                _poll_until(
+                    lambda: (
+                        not _is_pid_alive(browser_pid) and not _is_pid_alive(helper_pid)
+                    ),
+                    timeout=2.0,
+                    interval=0.05,
+                )
                 desktop_hook._reap_finished_helpers()
 
     def test_browser_immediate_exit_handoff_keeps_bridge_alive_until_shutdown_signal(
@@ -1080,29 +1132,36 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 base_url, _, _ = app_url.partition("/#token=")
 
                 # Even though the spawned browser exited immediately, bridge stays up.
-                time.sleep(0.5)
+                self.assertTrue(
+                    _poll_until(
+                        lambda: _is_http_url_ready(f"{base_url}/"),
+                        timeout=3.0,
+                        interval=0.05,
+                    ),
+                    "Bridge did not serve HTTP 200 after immediate browser handoff",
+                )
+                threading.Event().wait(timeout=0.2)
                 with urllib.request.urlopen(f"{base_url}/", timeout=3.0) as resp:
                     self.assertEqual(resp.status, 200)
 
                 # Sending a shutdown signal tears down the bridge cleanly.
                 _terminate_tracked_helper(helper_pid)
-                closed = False
-                close_deadline = time.monotonic() + 5.0
-                while time.monotonic() < close_deadline:
-                    try:
-                        with urllib.request.urlopen(f"{base_url}/", timeout=0.5):
-                            pass
-                    except (urllib.error.URLError, OSError):
-                        closed = True
-                        break
-                    time.sleep(0.1)
+                closed = _poll_until(
+                    lambda: _is_http_url_closed(f"{base_url}/"),
+                    timeout=5.0,
+                    interval=0.05,
+                )
                 self.assertTrue(
                     closed,
                     "Bridge socket remained open after helper received shutdown signal",
                 )
             finally:
                 _terminate_tracked_helper(helper_pid)
-                time.sleep(0.1)
+                _poll_until(
+                    lambda: not _is_pid_alive(helper_pid),
+                    timeout=2.0,
+                    interval=0.05,
+                )
                 desktop_hook._reap_finished_helpers()
 
     def test_startup_failure_propagates_and_cleans_up_temp_status_dir(self) -> None:
@@ -1173,11 +1232,11 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
             if helper_pid_file.is_file():
                 pid = int(helper_pid_file.read_text(encoding="utf-8").strip())
                 # Give OS a brief moment to reap the terminated helper.
-                deadline = time.monotonic() + 2.0
-                while _is_pid_alive(pid) and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                self.assertFalse(
-                    _is_pid_alive(pid), "Timed-out helper was not terminated"
+                self.assertTrue(
+                    _poll_until(
+                        lambda: not _is_pid_alive(pid), timeout=2.0, interval=0.05
+                    ),
+                    "Timed-out helper was not terminated",
                 )
 
     def test_win32_detached_helper_preserves_no_window_kwargs_and_devnull(self) -> None:

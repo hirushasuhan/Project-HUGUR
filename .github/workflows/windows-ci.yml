@@ -137,12 +137,6 @@ jobs:
             python tools/check_s110_ratchet.py
           fi
 
-      - name: Run Mypy & Ruff Typing Gate Tests
-        run: |
-          python -m unittest discover -s tools/tests -p "test_mypy_ratchet.py" -v
-          python -m unittest discover -s tools/tests -p "test_ruff_typing_gate.py" -v
-          python -m unittest discover -s tools/tests -p "test_s110_ratchet.py" -v
-
       - name: Win32 Subprocess Lint Guard
         run: |
           python tools/check_subprocess_win32.py
@@ -150,6 +144,10 @@ jobs:
       - name: Python Import Boundary Guard
         run: |
           python tools/check_import_boundaries.py
+
+      - name: Test Sleep Baseline Ratchet (tools/check_test_sleep_ratchet.py)
+        run: |
+          python tools/ci_gate_runner.py test-sleep-ratchet
 
       - name: Run Python Lint & Typing Gate Unit Tests (Zero Skips)
         run: |
