@@ -800,10 +800,12 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
         self.assertIn('AUTO_MERGE_AFTER_TRUST_APPROVAL: "false"', coach)
         self.assertIn("google-labs-stitch[bot]", guardian)
         self.assertIn("app/google-labs-stitch", guardian)
+        self.assertIn("github.repository_owner", guardian)
         self.assertIn("is_strict_stitch_bot", coach)
+        self.assertIn("is_owner_pr", coach)
         self.assertIn('data.get("touched_protected_paths"', coach)
         self.assertIn("if not passed or not bot_pat:", coach)
-        self.assertIn("if not is_strict_stitch:", auto_upd)
+        self.assertIn("if not is_strict_stitch and author != repo_owner:", auto_upd)
         self.assertNotIn('"gh", "pr", "close"', auto_upd)
         self.assertNotIn('os.environ.get("BOT_PAT") or gh_token', guardian)
         self.assertNotIn(
@@ -914,10 +916,61 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
         wave = (wf_dir / "ai-stitch-wave.yml").read_text(encoding="utf-8")
         self.assertIn("--paginate", wave)
         self.assertIn("google-labs-stitch[bot]", wave)
+        self.assertIn("github.repository_owner", wave)
         self.assertIn("ready-to-close", wave)
         self.assertIn("GEMINI_API_KEY", wave)
         self.assertNotIn('"gh", "pr", "close"', wave)
         self.assertIn("classify_wave_area", wave)
+
+    def test_is_pin_only_refresh_diff_positive_and_negative_controls(self) -> None:
+        valid_diff = (
+            "diff --git a/tools/check_n_plus_1.py b/tools/check_n_plus_1.py\n"
+            "--- a/tools/check_n_plus_1.py\n"
+            "+++ b/tools/check_n_plus_1.py\n"
+            "@@ -40,1 +40,1 @@\n"
+            '-PINNED_RESEARCH_TREE = "b8c4db3f508c92fd12d72267a614035dee943fc2"\n'
+            '+PINNED_RESEARCH_TREE = "412bfbde993e70e9fb5c2fa210756d2832eeacd3"\n'
+        )
+        self.assertTrue(
+            ai_pr_bot.is_pin_only_refresh_diff("tools/check_n_plus_1.py", valid_diff)
+        )
+
+        valid_json = (
+            "diff --git a/packaging/release_pins.json b/packaging/release_pins.json\n"
+            "--- a/packaging/release_pins.json\n"
+            "+++ b/packaging/release_pins.json\n"
+            "@@ -10,1 +10,1 @@\n"
+            '-    "expected_research_tree": "b8c4db3f508c92fd12d72267a614035dee943fc2",\n'
+            '+    "expected_research_tree": "412bfbde993e70e9fb5c2fa210756d2832eeacd3",\n'
+        )
+        self.assertTrue(
+            ai_pr_bot.is_pin_only_refresh_diff(
+                "packaging/release_pins.json", valid_json
+            )
+        )
+
+        valid_md = (
+            "diff --git a/docs/FREEZE_CHECKLIST.md b/docs/FREEZE_CHECKLIST.md\n"
+            "--- a/docs/FREEZE_CHECKLIST.md\n"
+            "+++ b/docs/FREEZE_CHECKLIST.md\n"
+            "@@ -8,1 +8,1 @@\n"
+            "-`research/` tree ID: `b8c4db3f508c92fd12d72267a614035dee943fc2`\n"
+        ).replace(
+            "-`research/` tree ID:",
+            "-- `research/` tree ID:",
+        ) + "+- `research/` tree ID: `412bfbde993e70e9fb5c2fa210756d2832eeacd3`\n"
+        self.assertTrue(
+            ai_pr_bot.is_pin_only_refresh_diff("docs/FREEZE_CHECKLIST.md", valid_md)
+        )
+
+        # Negative controls: ANY non-SHA line or non-pin file MUST return False
+        logic_diff = valid_diff + "+import os\n"
+        self.assertFalse(
+            ai_pr_bot.is_pin_only_refresh_diff("tools/check_n_plus_1.py", logic_diff)
+        )
+        self.assertFalse(
+            ai_pr_bot.is_pin_only_refresh_diff("tools/check_trust_root.py", valid_diff)
+        )
 
 
 if __name__ == "__main__":

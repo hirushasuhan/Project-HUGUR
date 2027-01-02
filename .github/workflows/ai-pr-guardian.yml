@@ -15,12 +15,13 @@ permissions:
   issues: write
 
 jobs:
-  # 1. Conflict Resolution (STRICT Stitch Loop PRs only)
+  # 1. Conflict Resolution (Owner + Stitch Loop PRs; skips Dependabot & forks)
   resolve-conflicts:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
-      (github.event.pull_request.user.login == 'google-labs-stitch' ||
+      (github.event.pull_request.user.login == github.repository_owner ||
+       github.event.pull_request.user.login == 'google-labs-stitch' ||
        github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
        github.event.pull_request.user.login == 'app/google-labs-stitch')
     runs-on: ubuntu-latest
@@ -94,14 +95,15 @@ jobs:
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Dual-Model Re-Audit + Conflict Coach + Labels + Auto-Approve + Auto-Merge (STRICT Stitch Loop PRs only)
+  # 2. AI Code Review + Dual-Model Re-Audit + Conflict Coach + Labels + Auto-Approve + Auto-Merge (Owner + Stitch Loop; skips Dependabot & forks)
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
       needs.resolve-conflicts.outputs.pushed_fix != 'true' &&
-      (github.event.pull_request.user.login == 'google-labs-stitch' ||
+      (github.event.pull_request.user.login == github.repository_owner ||
+       github.event.pull_request.user.login == 'google-labs-stitch' ||
        github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
        github.event.pull_request.user.login == 'app/google-labs-stitch')
     runs-on: ubuntu-latest
