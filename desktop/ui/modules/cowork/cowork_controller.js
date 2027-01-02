@@ -1,5 +1,6 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
 import { onDomReady } from "../compat/globals.js";
+import { uiActionHandlers } from "../state/store.js";
 import { fetchMemoryManagerEntries, initCoworkMemoryHub } from "../chat/archiving.js";
 import {
   BridgeConnectionStore,
@@ -177,8 +178,8 @@ export async function loadCoworkFolders() {
     hubFoldersList.textContent = "";
   }
   renderCoworkFoldersFromStore({ ...WorkspaceContextStore.getSnapshot(), folders });
-  if (typeof window.populateCoworkRunComposerSelectors === "function") {
-    window.populateCoworkRunComposerSelectors({ folders });
+  if (typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
+    uiActionHandlers.populateCoworkRunComposerSelectors({ folders });
   }
 }
 
@@ -568,8 +569,12 @@ function _bindCoworkTasksDelegatedEvents(tasksTable) {
 
     if (btn.classList.contains("btn-handoff-task")) {
       const taskObj = _coworkTasksById.get(String(tid)) || { task_id: tid, title: `Task #${tid}` };
-      if (typeof window.openCoworkHandoffModal === "function") {
-        window.openCoworkHandoffModal(taskObj);
+      const openHandoff =
+        typeof uiActionHandlers !== "undefined" && typeof uiActionHandlers.openCoworkHandoffModal === "function"
+          ? uiActionHandlers.openCoworkHandoffModal
+          : (typeof globalThis.openCoworkHandoffModal === "function" ? globalThis.openCoworkHandoffModal : null);
+      if (openHandoff) {
+        openHandoff(taskObj);
       }
       return;
     }

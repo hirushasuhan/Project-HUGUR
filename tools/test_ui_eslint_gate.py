@@ -832,6 +832,67 @@ run().catch((err) => {
             f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
         )
 
+    def test_modules_global_mutation_ban_and_compat_globals_exemption(self) -> None:
+        eslint_bin = _resolve_eslint_bin()
+        self.assertTrue(eslint_bin.is_file())
+
+        def _lint_stdin(filename: str, code: str) -> tuple[int, list[dict]]:
+            proc = subprocess.run(
+                [
+                    str(eslint_bin),
+                    "--config",
+                    str(ESLINT_CONFIG),
+                    "--format",
+                    "json",
+                    "--stdin",
+                    "--stdin-filename",
+                    filename,
+                ],
+                cwd=str(REPO_ROOT),
+                input=code,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            results = json.loads(proc.stdout)
+            messages = results[0].get("messages", []) if results else []
+            return proc.returncode, messages
+
+        rc_win, msgs_win = _lint_stdin(
+            "desktop/ui/modules/state/store.js",
+            "window.__leakedGlobal = 1;\n",
+        )
+        self.assertNotEqual(
+            rc_win, 0, "window.* assignment must fail ESLint in modules/"
+        )
+        self.assertTrue(
+            any(m.get("ruleId") == "no-restricted-syntax" for m in msgs_win),
+            f"Expected no-restricted-syntax error for window.* assignment, got: {msgs_win}",
+        )
+
+        rc_gt, msgs_gt = _lint_stdin(
+            "desktop/ui/modules/client/bridge.js",
+            "globalThis.__leakedGlobal = 2;\n",
+        )
+        self.assertNotEqual(
+            rc_gt, 0, "globalThis.* assignment must fail ESLint in modules/"
+        )
+        self.assertTrue(
+            any(m.get("ruleId") == "no-restricted-syntax" for m in msgs_gt),
+            f"Expected no-restricted-syntax error for globalThis.* assignment, got: {msgs_gt}",
+        )
+
+        rc_compat, msgs_compat = _lint_stdin(
+            "desktop/ui/modules/compat/globals.js",
+            "window.__legacyBridge = 1;\nglobalThis.__legacyBridge2 = 2;\n",
+        )
+        self.assertEqual(
+            rc_compat,
+            0,
+            f"compat/globals.js must remain exempted from global-mutation ban, got: {msgs_compat}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

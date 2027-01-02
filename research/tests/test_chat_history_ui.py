@@ -295,6 +295,25 @@ const ctx = vm.createContext({
   hasChatDraft: () => false,
   switchTab: () => {},
   switchChatSession: (id) => switched.push(id),
+  _getActiveSessionId: () => ctx.activeSessionId,
+  _getChatSessions: () => ctx.chatSessions,
+  _getChatHistoryStore: () => null,
+  _paletteHooks: {
+    getActiveSessionId: () => ctx.activeSessionId,
+    getChatSessions: () => ctx.chatSessions,
+    getActiveModel: () => ctx.activeModel,
+    getCurrentTab: () => ctx.currentTab,
+    getCurrentColorMode: () => ctx.currentColorMode,
+    getSlashCommands: () => ctx.SLASH_COMMANDS,
+    getZeroArgSlashCommands: () => ctx.ZERO_ARG_SLASH_COMMANDS,
+    isSessionGenerating: () => false,
+    getChatDraft: () => "",
+    hasChatDraft: () => false,
+    matchesChatSearch: (...args) => ctx.matchesChatSearch(...args),
+    getChatSearchSnippet: (...args) => ctx.getChatSearchSnippet(...args),
+    switchTab: () => {},
+    switchChatSession: (id) => switched.push(id),
+  },
 });
 vm.runInContext(bundle, ctx);
 const groups = ctx.buildCommandPaletteGroups("GGUF admission");
