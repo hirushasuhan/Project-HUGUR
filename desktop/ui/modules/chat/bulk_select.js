@@ -28,6 +28,7 @@ import {
   chatSessions,
   ensureChatHistoryReady,
   ensureSessionMessagesLoaded,
+  ensureSessionsMessagesLoaded,
   getSessionSearchCache,
   invalidateSessionSearchCache,
 } from "./history_db.js";
@@ -455,7 +456,7 @@ export async function exportSelectedChatSessions() {
     }
     return;
   }
-  await Promise.all(selected.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(selected, { skipSearchPrime: true });
   const foldersArg =
     typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
   const referencedFolders = collectReferencedFoldersForExport(selected, foldersArg);
@@ -2589,14 +2590,17 @@ export function formatSessionAsJson(session) {
 
 export function formatAllSessionsAsJson(sessions, folders) {
   const sessionList = Array.isArray(sessions)
-    ? sessions.map((s) => ({
-        ...s,
-        folderId:
+    ? sessions.map((s) => {
+        const clean = s && typeof s === "object" ? { ...s } : {};
+        delete clean._searchCache;
+        delete clean._messagesLoaded;
+        clean.folderId =
           s && typeof s.folderId === "string" && s.folderId.trim()
             ? s.folderId.trim()
-            : null,
-        tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s && s.tags) : [],
-      }))
+            : null;
+        clean.tags = typeof normalizeChatTags === "function" ? normalizeChatTags(s && s.tags) : [];
+        return clean;
+      })
     : [];
   const folderList = Array.isArray(folders)
     ? folders
@@ -2637,11 +2641,14 @@ export function formatFolderAsJson(folder, allFolders, allSessions) {
   const exportedFolders = folderList.filter((f) => f && subtreeIds.has(f.id));
   const exportedSessions = sessionList
     .filter((s) => s && s.folderId && subtreeIds.has(s.folderId))
-    .map((s) => ({
-      ...s,
-      folderId: s.folderId || null,
-      tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [],
-    }));
+    .map((s) => {
+      const clean = s && typeof s === "object" ? { ...s } : {};
+      delete clean._searchCache;
+      delete clean._messagesLoaded;
+      clean.folderId = s.folderId || null;
+      clean.tags = typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [];
+      return clean;
+    });
   const payload = {
     version: 2,
     exportedAt: new Date().toISOString(),
@@ -2694,7 +2701,7 @@ export async function exportAllChatSessions() {
     showToast("No saved conversations to export.", "info");
     return;
   }
-  await Promise.all(savedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(savedSessions, { skipSearchPrime: true });
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
   const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
