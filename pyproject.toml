@@ -39,7 +39,7 @@ testpaths = [
     "tests",
     "research/tests",
     "desktop/scripts",
-    "tools",
+    "tools/tests",
 ]
 
 [tool.ruff]

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -29,6 +30,29 @@ import sys
 import tempfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+
+try:
+    from tools.hash_utils import sha256_file
+except ModuleNotFoundError:
+    try:
+        from hash_utils import sha256_file  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        _hash_utils_path = Path(__file__).resolve().parent / "hash_utils.py"
+        if _hash_utils_path.is_file():
+            _hash_utils_spec = importlib.util.spec_from_file_location(
+                "tools.hash_utils", _hash_utils_path
+            )
+            if _hash_utils_spec is None or _hash_utils_spec.loader is None:
+                raise
+            _hash_utils_mod = importlib.util.module_from_spec(_hash_utils_spec)
+            _hash_utils_spec.loader.exec_module(_hash_utils_mod)
+            sha256_file = _hash_utils_mod.sha256_file
+        else:
+            # Standalone single-file base-ref extraction (e.g., git show <base>:tools/check_trust_root.py)
+            def sha256_file(path: Path | str) -> str:
+                with open(path, "rb") as f:
+                    return hashlib.file_digest(f, "sha256").hexdigest().lower()
+
 
 # Ensure UTF-8 console output on Windows runners
 if hasattr(sys.stdout, "reconfigure"):
@@ -201,6 +225,7 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/check_dead_css.py",
     "tools/check_playwright_waits.py",
+    "tools/hash_utils.py",
     "tools/release_manifest.py",
     "tools/finalize_signed_release.py",
     "tools/sign_exact_manifest.py",
@@ -269,6 +294,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/check_dead_css.py",
     "tools/check_playwright_waits.py",
+    "tools/hash_utils.py",
     "tools/release_manifest.py",
     "tools/finalize_signed_release.py",
     "tools/sign_exact_manifest.py",
@@ -318,18 +344,6 @@ def _load_updater_module(repo_root: Path = REPO_ROOT):
 
     pai_updater = loaded_updater
     return pai_updater
-
-
-def sha256_file(path: Path) -> str:
-    """Computes SHA-256 digest of a file in lowercase hex."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
 
 
 def verify_trust_root(

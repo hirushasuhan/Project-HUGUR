@@ -1446,7 +1446,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
         for rel_dir, pattern in (
             ("tests", "test_*.mjs"),
             ("research/tests", "test_*.mjs"),
-            ("tools", "test_*_js.js"),
+            ("tests/ui", "test_*_js.js"),
         ):
             base = repo_root / rel_dir
             if not base.is_dir():
@@ -1490,12 +1490,12 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
         for required_suite in (
             "research/tests/test_markdown_worker.mjs",
             "tests/test_desktop_ui_poller.mjs",
-            "tools/test_openui_host_js.js",
-            "tools/test_toast_timing_js.js",
-            "tools/test_compare_stream_js.js",
-            "tools/test_compare_streaming_js.js",
-            "tools/test_rich_render_js.js",
-            "tools/test_mcp_app_host_js.js",
+            "tests/ui/test_openui_host_js.js",
+            "tests/ui/test_toast_timing_js.js",
+            "tests/ui/test_compare_stream_js.js",
+            "tests/ui/test_compare_streaming_js.js",
+            "tests/ui/test_rich_render_js.js",
+            "tests/ui/test_mcp_app_host_js.js",
         ):
             self.assertIn(required_suite, all_rel)
 
@@ -1516,18 +1516,18 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "tests").mkdir(parents=True)
+            (root / "tests" / "ui").mkdir(parents=True)
             (root / "research" / "tests").mkdir(parents=True)
-            (root / "tools" / "node_modules").mkdir(parents=True)
+            (root / "tests" / "ui" / "node_modules").mkdir(parents=True)
 
             root_mjs = root / "tests" / "test_orphan_root.mjs"
             root_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
             research_mjs = root / "research" / "tests" / "test_orphan_worker.mjs"
             research_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
-            tools_js = root / "tools" / "test_orphan_widget_js.js"
+            tools_js = root / "tests" / "ui" / "test_orphan_widget_js.js"
             tools_js.write_text("console.log('ok');\n", encoding="utf-8")
             # Ignored file inside node_modules must not be discovered.
-            ignored_nm = root / "tools" / "node_modules" / "test_ignored_js.js"
+            ignored_nm = root / "tests" / "ui" / "node_modules" / "test_ignored_js.js"
             ignored_nm.write_text("console.log('ignored');\n", encoding="utf-8")
 
             discovered = ci_gate_runner.discover_js_test_files(repo_root=root)
@@ -1537,7 +1537,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
                 {
                     "tests/test_orphan_root.mjs",
                     "research/tests/test_orphan_worker.mjs",
-                    "tools/test_orphan_widget_js.js",
+                    "tests/ui/test_orphan_widget_js.js",
                 },
             )
             self.assertEqual(
@@ -1582,7 +1582,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
             ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(mjs_count)
         ]
         fake_tools = [
-            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js"
+            ci_gate_runner.REPO_ROOT / f"tests/ui/test_t{i}_js.js"
             for i in range(tools_count)
         ]
         ok_tap = (

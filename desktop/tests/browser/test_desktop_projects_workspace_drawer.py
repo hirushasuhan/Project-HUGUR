@@ -559,6 +559,32 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
             after_restore["editorWidth"], before["editorWidth"], delta=4
         )
 
+    def _settle_viewport(self, width: int, height: int) -> None:
+        self.page.set_viewport_size({"width": width, "height": height})
+        self.page.wait_for_function(
+            "(w) => window.innerWidth === w", arg=width, timeout=5000
+        )
+        self.page.evaluate(
+            """() => {
+                void document.body.offsetWidth;
+                return Promise.all(
+                    document.getAnimations()
+                        .filter((a) => a instanceof CSSTransition)
+                        .map((a) => a.finished.catch(() => {}))
+                ).then(
+                    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+                );
+            }"""
+        )
+        self.page.wait_for_function(
+            """() => {
+                const sb = document.querySelector('.sidebar');
+                if (!sb || typeof sb.getAnimations !== 'function') return true;
+                return sb.getAnimations().every((a) => a.playState !== 'running');
+            }""",
+            timeout=5000,
+        )
+
     def test_05_responsive_stacking_below_768px_and_zero_horizontal_overflow_both_themes(
         self,
     ):
@@ -575,30 +601,7 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                 (640, 800),
                 (320, 700),
             ):
-                self.page.set_viewport_size({"width": width, "height": height})
-                self.page.wait_for_function(
-                    "(w) => window.innerWidth === w", arg=width, timeout=5000
-                )
-                self.page.evaluate(
-                    """async () => {
-                        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                        const anims = typeof document.getAnimations === "function"
-                            ? document.getAnimations()
-                            : [];
-                        if (anims.length) {
-                            await Promise.allSettled(anims.map((a) => a.finished));
-                        }
-                        await new Promise((r) => requestAnimationFrame(r));
-                    }"""
-                )
-                self.page.wait_for_function(
-                    """() => {
-                        const sb = document.querySelector('.sidebar');
-                        if (!sb || typeof sb.getAnimations !== 'function') return true;
-                        return sb.getAnimations().every((a) => a.playState !== 'running');
-                    }""",
-                    timeout=5000,
-                )
+                self._settle_viewport(width, height)
                 metrics = self.page.evaluate(
                     """() => {
                         const treeRect = document.getElementById('file-tree-container').getBoundingClientRect();
@@ -705,13 +708,7 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         self._open_projects_view()
 
         for width, height in ((1280, 800), (1024, 768)):
-            self.page.set_viewport_size({"width": width, "height": height})
-            self.page.wait_for_function(
-                "(w) => window.innerWidth === w", arg=width, timeout=5000
-            )
-            self.page.evaluate(
-                "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
-            )
+            self._settle_viewport(width, height)
 
             # 1. #view-projects has zero outer vertical overflow
             view_metrics = self.page.evaluate(
