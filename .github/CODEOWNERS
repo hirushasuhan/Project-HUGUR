@@ -30,6 +30,8 @@
 /tools/mypy_baseline.json @hirushasuhan
 /tools/check_s110_ratchet.py @hirushasuhan
 /tools/s110_baseline.json @hirushasuhan
+/tools/check_test_sleep_ratchet.py @hirushasuhan
+/tools/test_sleep_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/check_dead_css.py @hirushasuhan
 /tools/check_playwright_waits.py @hirushasuhan

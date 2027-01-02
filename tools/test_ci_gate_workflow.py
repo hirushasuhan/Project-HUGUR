@@ -3600,12 +3600,34 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         windows_ci_text = (
             REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
         ).read_text(encoding="utf-8")
+        python_lint_block = extract_job_block(windows_ci_text, "python-lint")
+        self.assertIn(
+            "python tools/ci_gate_runner.py tools-suite --profile python-lint",
+            python_lint_block,
+        )
+        self.assertIn(
+            "python tools/ci_gate_runner.py test-sleep-ratchet",
+            python_lint_block,
+        )
+        self.assertNotIn(
+            "python -m unittest tools/test_mypy_ratchet.py",
+            python_lint_block,
+        )
+        python_lint_profile = set(ci_gate_runner.TOOLS_SUITE_PROFILES["python-lint"])
         for lint_suite in (
             "tools/test_mypy_ratchet.py",
             "tools/test_ruff_typing_gate.py",
         ):
             self.assertIn(lint_suite, ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES)
-            self.assertIn(lint_suite, windows_ci_text)
+            self.assertIn(Path(lint_suite).name, python_lint_profile)
+        self.assertIn("test_check_test_sleep_ratchet.py", python_lint_profile)
+        self.assertEqual(
+            ci_gate_runner.TOOLS_PROFILE_ENV.get("python-lint"),
+            {
+                "HUGUR_REQUIRE_MYPY_TESTS": "1",
+                "HUGUR_REQUIRE_RUFF_TESTS": "1",
+            },
+        )
         self.assertIn(
             "tools/test_ui_eslint_gate.py", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES
         )

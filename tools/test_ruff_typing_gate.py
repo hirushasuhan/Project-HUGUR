@@ -16,6 +16,7 @@ Verifies:
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import tomllib
 import typing
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -45,7 +47,41 @@ ENFORCED_B_PLW_RULES = (
 DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("PLW0603",)
 
 
+def _require_ruff_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_RUFF_TESTS", "").strip() == "1"
+
+
+def _should_run_ruff_tests() -> bool:
+    return bool(shutil.which("ruff")) or _require_ruff_tests()
+
+
+_RUFF_SKIP_REASON = (
+    "ruff CLI not installed (set HUGUR_REQUIRE_RUFF_TESTS=1 to fail closed)"
+)
+
+
 class TestRuffTypingGate(unittest.TestCase):
+    def _run_ruff_check(
+        self, probe_path: str, snippet: str
+    ) -> subprocess.CompletedProcess[str]:
+        ruff_exe = shutil.which("ruff")
+        self.assertIsNotNone(ruff_exe, _RUFF_SKIP_REASON)
+        assert ruff_exe is not None
+        return subprocess.run(
+            [
+                ruff_exe,
+                "check",
+                "--stdin-filename",
+                probe_path,
+                "-",
+            ],
+            input=snippet,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
     def test_pyproject_enables_pep585_604_rules(self) -> None:
         pyproject_path = REPO_ROOT / "pyproject.toml"
         config = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
@@ -105,7 +141,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     f"Enforced path {enforced_prefix} should not be ignored ({pattern})",
                 )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_negative_control_rejects_legacy_typing_in_enforced_paths(self) -> None:
         legacy_snippet = (
             "from typing import Dict, List, Optional, Union\n\n\n"
@@ -122,20 +158,7 @@ class TestRuffTypingGate(unittest.TestCase):
             "research/_synthetic_typing_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=legacy_snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, legacy_snippet)
                 self.assertNotEqual(
                     proc.returncode,
                     0,
@@ -149,7 +172,7 @@ class TestRuffTypingGate(unittest.TestCase):
                         f"Expected {rule} in ruff output for {probe_path}:\n{combined}",
                     )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_positive_control_accepts_native_pep585_604_in_enforced_paths(self) -> None:
         modern_snippet = (
             "def f(\n"
@@ -165,46 +188,22 @@ class TestRuffTypingGate(unittest.TestCase):
             "research/_synthetic_typing_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=modern_snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, modern_snippet)
                 self.assertEqual(
                     proc.returncode,
                     0,
                     f"Expected ruff check to pass for {probe_path}:\n{proc.stdout}\n{proc.stderr}",
                 )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_frozen_eval_sets_remain_exempt_from_typing_rules(self) -> None:
         legacy_snippet = (
             "from typing import Dict, List\n\n\n"
             "def f(items: List[str], mapping: Dict[str, int]) -> int:\n"
             "    return len(items) + len(mapping)\n"
         )
-        proc = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--stdin-filename",
-                "research/eval_sets/_synthetic_typing_probe.py",
-                "-",
-            ],
-            input=legacy_snippet,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = self._run_ruff_check(
+            "research/eval_sets/_synthetic_typing_probe.py", legacy_snippet
         )
         self.assertEqual(
             proc.returncode,
@@ -212,7 +211,7 @@ class TestRuffTypingGate(unittest.TestCase):
             f"Expected frozen eval_sets path to remain exempt:\n{proc.stdout}\n{proc.stderr}",
         )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_negative_control_rejects_full_up_idioms(self) -> None:
         legacy_snippet = (
             "from __future__ import annotations\n\n\n"
@@ -228,20 +227,7 @@ class TestRuffTypingGate(unittest.TestCase):
             "desktop/_synthetic_up_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=legacy_snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, legacy_snippet)
                 self.assertNotEqual(
                     proc.returncode,
                     0,
@@ -255,7 +241,7 @@ class TestRuffTypingGate(unittest.TestCase):
                         f"Expected {rule} in ruff output for {probe_path}:\n{combined}",
                     )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_positive_control_accepts_modern_up_idioms(self) -> None:
         modern_snippet = (
             "from __future__ import annotations\n\n\n"
@@ -271,20 +257,7 @@ class TestRuffTypingGate(unittest.TestCase):
             "desktop/_synthetic_up_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=modern_snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, modern_snippet)
                 self.assertEqual(
                     proc.returncode,
                     0,
@@ -383,7 +356,7 @@ class TestRuffTypingGate(unittest.TestCase):
             "    return min(min(1, 2), len(pairs) + len(ordered))\n"
         )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_negative_control_rejects_ten_b_plw_rules_in_enforced_paths(self) -> None:
         snippet = self._violating_ten_b_plw_snippet()
         for probe_path in (
@@ -393,20 +366,7 @@ class TestRuffTypingGate(unittest.TestCase):
             "packaging/_synthetic_b_plw_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, snippet)
                 self.assertNotEqual(
                     proc.returncode,
                     0,
@@ -420,7 +380,7 @@ class TestRuffTypingGate(unittest.TestCase):
                         f"Expected {rule} in ruff output for {probe_path}:\n{combined}",
                     )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_positive_control_accepts_clean_b_plw_idioms_in_enforced_paths(
         self,
     ) -> None:
@@ -456,48 +416,42 @@ class TestRuffTypingGate(unittest.TestCase):
             "packaging/_synthetic_b_plw_probe.py",
         ):
             with self.subTest(probe_path=probe_path):
-                proc = subprocess.run(
-                    [
-                        "ruff",
-                        "check",
-                        "--stdin-filename",
-                        probe_path,
-                        "-",
-                    ],
-                    input=clean_snippet,
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = self._run_ruff_check(probe_path, clean_snippet)
                 self.assertEqual(
                     proc.returncode,
                     0,
                     f"Expected ruff check to pass for {probe_path}:\n{proc.stdout}\n{proc.stderr}",
                 )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_frozen_eval_sets_remain_exempt_from_ten_b_plw_rules(self) -> None:
         snippet = self._violating_ten_b_plw_snippet()
-        proc = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--stdin-filename",
-                "research/eval_sets/_synthetic_b_plw_probe.py",
-                "-",
-            ],
-            input=snippet,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = self._run_ruff_check(
+            "research/eval_sets/_synthetic_b_plw_probe.py", snippet
         )
         self.assertEqual(
             proc.returncode,
             0,
             f"Expected frozen eval_sets path to remain exempt from B/PLW rules:\n{proc.stdout}\n{proc.stderr}",
         )
+
+    def test_require_ruff_tests_fails_closed_when_binary_missing(self) -> None:
+        with (
+            patch.object(shutil, "which", return_value=None),
+            patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("HUGUR_REQUIRE_RUFF_TESTS", None)
+            self.assertFalse(_require_ruff_tests())
+            self.assertFalse(_should_run_ruff_tests())
+
+        with (
+            patch.object(shutil, "which", return_value=None),
+            patch.dict(os.environ, {"HUGUR_REQUIRE_RUFF_TESTS": "1"}, clear=False),
+        ):
+            self.assertTrue(_require_ruff_tests())
+            self.assertTrue(_should_run_ruff_tests())
+            with self.assertRaises(AssertionError):
+                self._run_ruff_check("tools/_synthetic_probe.py", "x = 1\n")
 
 
 if __name__ == "__main__":
