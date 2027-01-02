@@ -9,11 +9,27 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import av
 from faster_whisper import WhisperModel
+
+
+def _compat_av_open(orig_open):
+    def _wrapped(*args, **kwargs):
+        try:
+            return orig_open(*args, **kwargs)
+        except TypeError as exc:
+            if "metadata_errors" in str(exc) and "metadata_errors" in kwargs:
+                patched = dict(kwargs)
+                patched.pop("metadata_errors", None)
+                return orig_open(*args, **patched)
+            raise
+
+    return _wrapped
 
 
 def main() -> int:
     audio_path, model_name, language = sys.argv[1:4]
+    av.open = _compat_av_open(av.open)
     model = WhisperModel(
         model_name, device="cpu", compute_type="int8", local_files_only=True
     )

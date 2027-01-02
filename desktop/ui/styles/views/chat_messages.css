@@ -298,7 +298,8 @@
   }
 
   .msg-body {
-    font-size: var(--text-base);
+    font-size: var(--app-chat-font-size, var(--text-base));
+    line-height: 1.6;
     color: var(--text-main);
     user-select: text;
   }

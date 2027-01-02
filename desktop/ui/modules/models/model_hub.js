@@ -1560,7 +1560,8 @@ export function renderHubQueue(jobs) {
     const jobKey = String(job.job_id || job.model_id || "");
     card.className = `hub-queue-card${isCompleted ? " hub-queue-card-completed" : ""}`;
     card.dataset.jobId = jobKey;
-    const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
+    const rawPct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
+    const pct = isCompleted ? 100 : Math.min(99.9, rawPct);
     const statusBadgeClass = isCompleted ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
 
     const filesHtml = (job.files || []).map((f) => {

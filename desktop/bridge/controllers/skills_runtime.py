@@ -431,8 +431,8 @@ def _pull_hf_gguf_model(
         emit_sse(
             {
                 "status": f"Connecting to Hugging Face for {safe_fname}...",
-                "completed": 1,
-                "total": max(size_bytes, 1024),
+                "completed": 0,
+                "total": max(size_bytes, 0),
             }
         )
         downloaded_path = _sidecar_installer_mod._stream_download_resumable(
@@ -558,6 +558,7 @@ def _pull_ollama_model(
     )
 
     has_succeeded = False
+    max_total_bytes = 0
     try:
         with _open_ollama_loopback(req, timeout=1800) as resp:
             for line in resp:
@@ -566,6 +567,9 @@ def _pull_ollama_model(
                     if chunk:
                         try:
                             chunk_json = json.loads(chunk)
+                            t_val = int(chunk_json.get("total") or 0)
+                            if t_val > max_total_bytes:
+                                max_total_bytes = t_val
                             if chunk_json.get("status") == "success":
                                 has_succeeded = True
                             elif chunk_json.get("error"):
@@ -581,6 +585,30 @@ def _pull_ollama_model(
                         handler.wfile.write(f"data: {chunk}\n\n".encode())
                         handler.wfile.flush()
         if has_succeeded:
+            if max_total_bytes < 1024 * 1024:
+                invalidate_local_models_cache()
+                installed_raw = get_all_installed_local_models()
+                installed_list: list[dict[str, Any]] = (
+                    installed_raw if isinstance(installed_raw, list) else []
+                )
+                installed_names = {
+                    str(m.get("name") or "").lower()
+                    for m in installed_list
+                    if isinstance(m, dict)
+                }
+                if clean_model not in installed_names and not any(
+                    n.startswith(f"{clean_model}:") or clean_model.startswith(f"{n}:")
+                    for n in installed_names
+                ):
+                    err_data = json.dumps(
+                        {
+                            "status": "error",
+                            "error": f"Ollama returned completion for '{model_name}' without downloading model weights. Please verify the model tag and retry.",
+                        }
+                    )
+                    handler.wfile.write(f"data: {err_data}\n\n".encode())
+                    handler.wfile.flush()
+                    return
             create_physical_model_folder(target_storage, model_name, model_type="text")
             invalidate_local_models_cache()
         else:
@@ -703,8 +731,8 @@ def handle_pull_model(handler: Any, body: dict[str, Any]) -> None:
             _emit_sse(
                 {
                     "status": f"Initializing provisioner for {clean_model}...",
-                    "completed": 1024,
-                    "total": 102400,
+                    "completed": 0,
+                    "total": 0,
                 }
             )
             ok_prov, msg_prov = provision_runtime_and_model(

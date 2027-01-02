@@ -416,7 +416,8 @@ export function setupSettings() {
   });
 
   settingFontSize?.addEventListener("change", () => {
-    persistTypographySettings(`Editor font size set to ${settingFontSize.value}`);
+    const label = settingFontSize.options?.[settingFontSize.selectedIndex]?.textContent?.split("(")[0]?.trim() || "Medium";
+    persistTypographySettings(`Font size set to ${label}`);
   });
 
   document.getElementById("setting-notify-complete")?.addEventListener("change", (e) => {
@@ -691,8 +692,35 @@ export function applySettings(cfg) {
   document.body.classList.add(`font-${cfg.font || 'jetbrains'}`);
 
   if (cfg.size) {
-    document.documentElement.style.setProperty("--font-mono-size", cfg.size);
-    if (codeEditorTextarea) codeEditorTextarea.style.fontSize = cfg.size;
+    const sizeMap = {
+      "12px": "12px",
+      "13px": "13px",
+      "14px": "14px",
+      "16px": "16px",
+      small: "12px",
+      medium: "13px",
+      large: "14px",
+      xlarge: "16px",
+    };
+    const rawSize = String(cfg.size).trim().toLowerCase();
+    const resolvedEditorSize = sizeMap[rawSize] || cfg.size;
+    const chatSizeMap = {
+      "12px": "13px",
+      "13px": "14px",
+      "14px": "15px",
+      "16px": "17px",
+      small: "13px",
+      medium: "14px",
+      large: "15px",
+      xlarge: "17px",
+    };
+    const resolvedChatSize = chatSizeMap[rawSize] || resolvedEditorSize;
+    document.documentElement.style.setProperty("--font-mono-size", resolvedEditorSize);
+    document.documentElement.style.setProperty("--app-chat-font-size", resolvedChatSize);
+    if (codeEditorTextarea) {
+      codeEditorTextarea.style.fontSize = resolvedEditorSize;
+      codeEditorTextarea.style.lineHeight = "1.55";
+    }
   }
 
   // Strip any legacy multi-color themes; only pure monochrome Dark/Light mode applies

@@ -1978,6 +1978,9 @@ export function createNewChatSession(render = true) {
     syncSplitOriginUi(newSession);
   }
   resetActiveDagState(newId);
+  if (typeof updateComposerContextBar === "function") {
+    updateComposerContextBar(null);
+  }
 
   if (render) {
     renderChatHistorySidebar();

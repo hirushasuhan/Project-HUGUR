@@ -606,7 +606,85 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
 
 _MAX_AUDIO_DECODED_BYTES = 12 * 1024 * 1024  # 12 MiB decoded audio upload cap
 _MAX_TTS_TEXT_CHARS = 10000
-_VALID_STT_MODEL_SIZES = ("tiny", "base", "small", "medium")
+_VALID_STT_MODEL_SIZES = (
+    "tiny",
+    "tiny.en",
+    "base",
+    "base.en",
+    "small",
+    "small.en",
+    "medium",
+    "medium.en",
+)
+_STT_MODEL_FALLBACKS = {
+    "tiny": "tiny.en",
+    "base": "base.en",
+    "small": "small.en",
+    "medium": "medium.en",
+}
+
+
+def _hf_hub_cache_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    hub_env = os.environ.get("HF_HUB_CACHE", "").strip()
+    if hub_env:
+        dirs.append(Path(hub_env))
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        dirs.append(Path(hf_home) / "hub")
+    dirs.append(Path.home() / ".cache" / "huggingface" / "hub")
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique
+
+
+def _detect_cached_whisper_models() -> list[str]:
+    """Return valid faster-whisper model names whose snapshot contains a non-empty model.bin."""
+    cached: list[str] = []
+    for cache_dir in _hf_hub_cache_dirs():
+        if not cache_dir.is_dir():
+            continue
+        for model_name in _VALID_STT_MODEL_SIZES:
+            if model_name in cached:
+                continue
+            repo_dir = cache_dir / f"models--Systran--faster-whisper-{model_name}"
+            snaps_dir = repo_dir / "snapshots"
+            if not snaps_dir.is_dir():
+                continue
+            for model_bin in snaps_dir.glob("*/model.bin"):
+                try:
+                    if model_bin.is_file() and model_bin.stat().st_size > 1024 * 1024:
+                        cached.append(model_name)
+                        break
+                except OSError:
+                    continue
+    return cached
+
+
+def _resolve_cached_whisper_model(preferred: str, cached: list[str]) -> str:
+    """Resolve a requested Whisper size to a locally cached model (e.g. base -> base.en)."""
+    norm = str(preferred or "base").strip().lower()
+    if norm not in _VALID_STT_MODEL_SIZES:
+        norm = "base"
+    if norm in cached:
+        return norm
+    alt = _STT_MODEL_FALLBACKS.get(norm)
+    if alt and alt in cached:
+        return alt
+    if "base" in cached:
+        return "base"
+    if "base.en" in cached:
+        return "base.en"
+    if cached:
+        return cached[0]
+    return norm
+
+
 _AUDIO_MIME_TO_EXT = {
     "audio/webm": ".webm",
     "audio/ogg": ".ogg",
@@ -750,6 +828,8 @@ def _detect_local_audio_capabilities() -> dict[str, Any]:
         "or install espeak-ng on Linux. Windows uses built-in System.Speech offline."
     )
 
+    cached_whisper = _detect_cached_whisper_models()
+    default_stt_model = _resolve_cached_whisper_model("base", cached_whisper)
     return {
         "success": True,
         "local_only": True,
@@ -758,7 +838,8 @@ def _detect_local_audio_capabilities() -> dict[str, Any]:
             "engine": stt_engines[0] if stt_engines else None,
             "engines": stt_engines,
             "models": list(_VALID_STT_MODEL_SIZES),
-            "default_model": "base",
+            "cached_models": cached_whisper,
+            "default_model": default_stt_model,
             "setup_instructions": "" if stt_engines else stt_setup,
             "install": install_status(),
         },
@@ -792,15 +873,26 @@ def _transcribe_isolated_whisper(
             model_name,
             language or "",
         ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        timeout=120,
         check=False,
+        **no_window_kwargs(
+            {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "env": env,
+                "timeout": 120,
+            }
+        ),
     )
     if proc.returncode != 0:
+        err_tail = " ".join((proc.stderr or "").splitlines()[-2:]).strip()[:200]
+        if err_tail:
+            _log.debug(
+                "Isolated faster-whisper worker failed for '%s': %s",
+                model_name,
+                err_tail,
+            )
         return 503, {
             "success": False,
             "error_code": "stt_model_not_cached",
@@ -852,6 +944,10 @@ def _transcribe_local_audio(
     norm_lang = re.sub(r"[^a-zA-Z-]", "", str(language or "").strip())[:16] or None
 
     caps = _detect_local_audio_capabilities()
+    if "faster-whisper" in caps["stt"]["engines"]:
+        norm_model = _resolve_cached_whisper_model(
+            norm_model, list(caps["stt"].get("cached_models") or [])
+        )
     if not caps["stt"]["available"]:
         return 503, {
             "success": False,
@@ -950,12 +1046,16 @@ def _transcribe_local_audio(
                 cmd.extend(["-l", norm_lang])
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
                 check=False,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                        "timeout": 60,
+                    }
+                ),
             )
             if proc.returncode != 0:
                 err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
@@ -994,12 +1094,16 @@ def _transcribe_local_audio(
                 cmd.extend(["--language", norm_lang])
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
                 check=False,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                        "timeout": 60,
+                    }
+                ),
             )
             if proc.returncode != 0:
                 err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
@@ -1133,10 +1237,14 @@ def _synthesize_local_speech(
                     "--length_scale",
                     length_scale,
                 ],
-                input=spoken_text.encode("utf-8"),
-                capture_output=True,
-                timeout=45,
                 check=False,
+                **no_window_kwargs(
+                    {
+                        "input": spoken_text.encode("utf-8"),
+                        "capture_output": True,
+                        "timeout": 45,
+                    }
+                ),
             )
             if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
                 return 200, Path(tmp_wav).read_bytes(), {"engine": "piper"}
@@ -1162,11 +1270,15 @@ def _synthesize_local_speech(
                 env["HUGUR_TTS_OUT_WAV"] = tmp_wav
                 proc = subprocess.run(
                     [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                    input=spoken_text.encode("utf-8"),
-                    capture_output=True,
-                    timeout=45,
-                    env=env,
                     check=False,
+                    **no_window_kwargs(
+                        {
+                            "input": spoken_text.encode("utf-8"),
+                            "capture_output": True,
+                            "timeout": 45,
+                            "env": env,
+                        }
+                    ),
                 )
                 if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
                     return 200, Path(tmp_wav).read_bytes(), {"engine": "windows-sapi"}

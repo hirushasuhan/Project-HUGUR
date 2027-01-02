@@ -89,7 +89,8 @@ import {
   savedProjectsCount,
 } from "../client/bridge.js";
 import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
-import { syncChatOptionsUI } from "../models/hardware_fit.js";
+import { onDomReady } from "../compat/globals.js";
+import { activeModel, syncChatOptionsUI } from "../models/hardware_fit.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { invalidateSkillsCache, openSkillDistillModal } from "../office/virtual_office.js";
 import {
@@ -869,7 +870,61 @@ export function setComposerContextPopoverOpen(open, opts) {
   if (btnToggle) btnToggle.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
 }
 
+let _lastComposerCtxTelemetry = null;
+
+export function _applyModelCtxUpdateToComposerBar(detail) {
+  const nextCtx = Number(detail && detail.ctxSize);
+  if (!Number.isFinite(nextCtx) || nextCtx <= 0) return;
+  const fromParams = Boolean(detail && (detail.source === "params" || detail.exact));
+  const targetModel = String((detail && detail.model) || "").trim().toLowerCase();
+  const curModel = String(activeModel || "").trim().toLowerCase();
+  if (!fromParams && targetModel && curModel && targetModel !== curModel) return;
+  const roundedCtx = Math.round(nextCtx);
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+  if (!fromParams && ctxSelect && Array.from(ctxSelect.options || []).some((o) => Number(o.value) === roundedCtx)) {
+    const prevVal = ctxSelect.value;
+    if (prevVal !== "" && Number(prevVal) < roundedCtx) {
+      ctxSelect.value = String(roundedCtx);
+      if (typeof persistActiveSessionInferenceParams === "function") {
+        persistActiveSessionInferenceParams({ num_ctx: roundedCtx });
+      }
+    }
+  }
+  const prev = (_lastComposerCtxTelemetry && typeof _lastComposerCtxTelemetry === "object")
+    ? { ..._lastComposerCtxTelemetry }
+    : {};
+  const usedRaw = Number(prev.total_tokens_est);
+  const used = Number.isFinite(usedRaw) && usedRaw >= 0 ? Math.round(usedRaw) : 0;
+  const reserve = Math.max(256, Math.min(Math.max(512, Math.floor(roundedCtx / 3)), Math.floor(roundedCtx / 2)));
+  const headroom = 512;
+  const availInput = Math.max(256, roundedCtx - reserve - headroom);
+  const updated = {
+    ...prev,
+    num_ctx: roundedCtx,
+    total_tokens_est: used,
+    reserved_output_tokens: reserve,
+    context_headroom_tokens: headroom,
+    available_input_tokens: availInput,
+    utilization_pct: Math.min(100, (used / roundedCtx) * 100),
+    context_length_exceeded: prev.overflow_policy === "stop_at_limit" ? used > availInput : false,
+  };
+  updateComposerContextBar(updated);
+}
+
 export function initComposerContextBarEvents() {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.addEventListener === "function" &&
+    typeof document !== "undefined" &&
+    document.documentElement &&
+    document.documentElement.dataset &&
+    !document.documentElement.dataset.hugurModelCtxBound
+  ) {
+    document.documentElement.dataset.hugurModelCtxBound = "1";
+    window.addEventListener("hugur:model-ctx-updated", (ev) => {
+      _applyModelCtxUpdateToComposerBar(ev && ev.detail);
+    });
+  }
   if (composerContextBarEventsBound) return;
   const bar = document.getElementById("composer-context-bar");
   const btnSummary = document.getElementById("btn-composer-context-summary");
@@ -905,6 +960,8 @@ export function initComposerContextBarEvents() {
   if (btnSummary) btnSummary.addEventListener("click", toggleHandler);
   if (btnToggle) btnToggle.addEventListener("click", toggleHandler);
 }
+
+onDomReady(() => initComposerContextBarEvents());
 
 let _composerOverflowBannerEventsBound = false;
 let _dismissedOverflowBannerSig = "";
@@ -1059,7 +1116,21 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     ? `${totalTokStr || numCtxStr} > ${inputBudgetStr} input budget (${outputReserveStr} output + ${headroomStr} headroom reserved)`
     : "";
 
+  const utilPctRaw = Number(ctxTelemetry.utilization_pct);
+  const utilPct = Number.isFinite(utilPctRaw) ? utilPctRaw : (
+    Number.isFinite(numCtxRaw) && numCtxRaw > 0 && Number.isFinite(totalTokRaw)
+      ? (totalTokRaw / numCtxRaw) * 100
+      : 0
+  );
+
   if (!exceeded && compacted <= 0 && dropped <= 0) {
+    hideOverflowBanner();
+    banner.dataset.overflowSig = "";
+    return;
+  }
+  // Do not warn "Context limit reached" when background phase-compaction ran
+  // while the context window is still well below capacity (e.g. 49%).
+  if (!exceeded && dropped <= 0 && utilPct < 85) {
     hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;
@@ -1137,6 +1208,7 @@ export function updateComposerContextBar(ctxTelemetry, options) {
   if (!bar) return;
 
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
+    _lastComposerCtxTelemetry = null;
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
     if (typeof updateComposerOverflowBanner === "function") {
@@ -1147,6 +1219,7 @@ export function updateComposerContextBar(ctxTelemetry, options) {
 
   const numCtx = Number(ctxTelemetry.num_ctx);
   if (!Number.isFinite(numCtx) || numCtx <= 0) {
+    _lastComposerCtxTelemetry = null;
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
     if (typeof updateComposerOverflowBanner === "function") {
@@ -1154,6 +1227,7 @@ export function updateComposerContextBar(ctxTelemetry, options) {
     }
     return;
   }
+  _lastComposerCtxTelemetry = { ...ctxTelemetry };
 
   if (typeof updateComposerOverflowBanner === "function") {
     updateComposerOverflowBanner(ctxTelemetry, options);

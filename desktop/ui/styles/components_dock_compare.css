@@ -352,6 +352,17 @@
     font-family: var(--font-mono);
   }
 
+  .msg-body pre code,
+  .structured-json-pre,
+  .factcheck-body,
+  .vis-terminal-out,
+  .attachment-preview-text,
+  .skill-md-textarea,
+  #code-editor-textarea {
+    font-size: var(--font-mono-size, var(--text-sm));
+    line-height: 1.55;
+  }
+
   body.hide-web-citations .grounding-collapsible {
     display: none;
   }

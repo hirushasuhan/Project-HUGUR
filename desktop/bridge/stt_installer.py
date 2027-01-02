@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -10,11 +11,16 @@ import venv
 from pathlib import Path
 from typing import Any
 
+from .lazy import no_window_kwargs
+
 sys.dont_write_bytecode = True
 
 _PACKAGE = "faster-whisper==1.2.1"
 _LOCK = threading.Lock()
 _STATE: dict[str, str] = {"status": "idle", "message": ""}
+_PIP_LINE_RE = re.compile(
+    r"^(Collecting|Downloading|Using cached|Installing collected packages|Successfully installed|ERROR:|WARNING:)\s*(.*)$"
+)
 
 
 def _venv_dir() -> Path:
@@ -40,73 +46,130 @@ def installed_python() -> Path | None:
 def install_status() -> dict[str, str]:
     with _LOCK:
         state = dict(_STATE)
-    if state["status"] != "installing" and installed_python() is not None:
+    if (
+        state["status"] not in ("installing", "failed")
+        and installed_python() is not None
+    ):
         state["status"] = "ready"
     return state
+
+
+def _summarize_pip_line(line: str) -> str | None:
+    clean = " ".join(str(line or "").split()).strip()
+    if not clean:
+        return None
+    m = _PIP_LINE_RE.match(clean)
+    if not m:
+        return None
+    verb, rest = m.group(1), m.group(2)
+    short = f"{verb} {rest}".strip() if rest else verb
+    return short[:160]
+
+
+def _set_state(status: str, message: str) -> None:
+    with _LOCK:
+        _STATE.update(status=status, message=message[:180])
 
 
 def _run_install() -> None:
     try:
         root = _venv_dir()
-        with _LOCK:
-            _STATE.update(
-                status="installing", message="Creating isolated Python runtime..."
-            )
+        _set_state("installing", "Creating isolated Python runtime...")
         if not _venv_python().is_file():
-            venv.EnvBuilder(with_pip=True).create(root)
-        with _LOCK:
-            _STATE.update(
-                status="installing", message="Installing pinned dictation package..."
+            venv.EnvBuilder(with_pip=False).create(root)
+            _set_state("installing", "Bootstrapping pip (hidden background task)...")
+            ensure_proc = subprocess.run(
+                [str(_venv_python()), "-I", "-m", "ensurepip", "--upgrade"],
+                check=False,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": 180,
+                    }
+                ),
             )
-        proc = subprocess.run(
-            [
-                str(_venv_python()),
-                "-I",
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                "--no-input",
-                "--only-binary=:all:",
-                _PACKAGE,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
+            if ensure_proc.returncode != 0:
+                raise RuntimeError(
+                    "Could not bootstrap pip inside the isolated dictation runtime."
+                )
+        _set_state("installing", f"Downloading {_PACKAGE}...")
+        pip_cmd = [
+            str(_venv_python()),
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--progress-bar",
+            "off",
+            "--only-binary=:all:",
+            _PACKAGE,
+        ]
+        pip_proc = subprocess.Popen(
+            pip_cmd,
+            **no_window_kwargs(
+                {
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                    "bufsize": 1,
+                }
+            ),
         )
-        if proc.returncode != 0:
+        last_error = ""
+        if pip_proc.stdout is not None:
+            for raw_line in pip_proc.stdout:
+                summary = _summarize_pip_line(raw_line)
+                if not summary:
+                    continue
+                if summary.startswith("ERROR:"):
+                    last_error = summary
+                _set_state("installing", summary)
+        try:
+            rc = pip_proc.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            pip_proc.kill()
+            pip_proc.wait(timeout=10)
+            raise
+        if rc != 0:
+            detail = f" ({last_error})" if last_error else ""
             raise RuntimeError(
-                "Package install failed. Check network access and Python compatibility."
+                f"Package install failed{detail}. Check network access and Python compatibility."
             )
+        _set_state("installing", "Verifying faster-whisper runtime...")
         probe = subprocess.run(
             [str(_venv_python()), "-I", "-c", "import faster_whisper"],
-            capture_output=True,
-            timeout=60,
             check=False,
+            **no_window_kwargs(
+                {
+                    "capture_output": True,
+                    "timeout": 60,
+                }
+            ),
         )
         if probe.returncode != 0:
             raise RuntimeError("Installed package could not start on this computer.")
         (root / "hugur_stt_ready").write_text(_PACKAGE, encoding="utf-8")
-        with _LOCK:
-            _STATE.update(
-                status="ready",
-                message="Offline dictation runtime installed. A locally cached Whisper model is also required.",
-            )
+        _set_state(
+            "ready",
+            "Offline dictation runtime installed. A locally cached Whisper model is also required.",
+        )
     except (
         OSError,
         RuntimeError,
         subprocess.TimeoutExpired,
         subprocess.CalledProcessError,
     ) as exc:
-        with _LOCK:
-            _STATE.update(status="failed", message=str(exc)[:180])
+        _set_state("failed", str(exc)[:180])
     except Exception:
-        with _LOCK:
-            _STATE.update(
-                status="failed",
-                message="Dictation installer failed unexpectedly. Check the local Python runtime.",
-            )
+        _set_state(
+            "failed",
+            "Dictation installer failed unexpectedly. Check the local Python runtime.",
+        )
 
 
 def start_install() -> tuple[int, dict[str, Any]]:
