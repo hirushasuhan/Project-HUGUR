@@ -46,11 +46,14 @@ jobs:
           git show "origin/master:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
           git show "origin/master:tools/check_trust_root.py" > /tmp/trusted-bot/check_trust_root.py
 
-      - name: Cross-PR overlap check, auto-close superseded PRs, sync behind PRs, & resolve/coach conflicts
+      - name: Cross-PR overlap check, flag superseded PRs (ready-to-close only), sync behind PRs, & resolve/coach conflicts
         env:
-          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.BOT_PAT }}
+          FALLBACK_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
           EVENT_NAME: ${{ github.event_name }}
           MAX_UPDATES: ${{ github.event.inputs.max_updates || '10' }}
           MAX_CONFLICT_RESOLVES: ${{ github.event.inputs.max_conflict_resolves || '3' }}
@@ -66,7 +69,13 @@ jobs:
           STITCH_BOT_LOGINS = {"google-labs-stitch", "google-labs-stitch[bot]", "app/google-labs-stitch"}
 
           repo = os.environ["REPO"]
+          repo_owner = os.environ["REPO_OWNER"]
           event_name = os.environ.get("EVENT_NAME", "")
+          bot_pat = (os.environ.get("GH_TOKEN") or "").strip()
+          read_token = bot_pat or os.environ.get("FALLBACK_GH_TOKEN", "")
+          os.environ["GH_TOKEN"] = read_token
+          if not bot_pat:
+              print("[INFO] BOT_PAT not configured; running read-only sweep (no branch pushes/updates).")
           try:
               max_updates = max(1, min(20, int(os.environ.get("MAX_UPDATES", "10"))))
           except ValueError:
@@ -79,6 +88,50 @@ jobs:
           def gh_json(endpoint: str) -> object:
               out = subprocess.check_output(["gh", "api", endpoint], text=True)
               return json.loads(out)
+
+          def gh_json_pages(endpoint: str) -> list[dict]:
+              sep = "&" if "?" in endpoint else "?"
+              out = subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"{endpoint}{sep}per_page=100"], text=True)
+              items: list[dict] = []
+              for page in json.loads(out):
+                  if isinstance(page, list):
+                      items.extend(x for x in page if isinstance(x, dict))
+              return items
+
+          def master_ci_healthy() -> tuple[bool, str]:
+              """Return (is_healthy, detail). Blocks PR syncing when latest master CI is red."""
+              for wf_name in ("Windows CI", "Desktop CI"):
+                  raw = gh_json(f"repos/{repo}/actions/runs?branch=master&event=push&per_page=20")
+                  runs = raw.get("workflow_runs", []) if isinstance(raw, dict) else []
+                  latest = next(
+                      (r for r in runs if isinstance(r, dict) and r.get("name") == wf_name and r.get("status") == "completed"),
+                      None,
+                  )
+                  if latest and latest.get("conclusion") == "failure":
+                      return False, f"{wf_name} run {latest.get('id')} failed on {str(latest.get('head_sha', ''))[:8]}"
+              return True, "ok"
+
+          def verify_pr_merged_with_green_master(superseded_num: str) -> tuple[bool, str]:
+              """Verify cited PR is actually MERGED and its merge commit has green master CI."""
+              try:
+                  pr_data = gh_json(f"repos/{repo}/pulls/{superseded_num}")
+              except subprocess.CalledProcessError:
+                  return False, f"PR #{superseded_num} could not be fetched"
+              if not isinstance(pr_data, dict) or not pr_data.get("merged_at"):
+                  return False, f"PR #{superseded_num} is NOT merged yet"
+              merge_sha = str(pr_data.get("merge_commit_sha") or "")
+              if not merge_sha:
+                  return False, f"PR #{superseded_num} missing merge_commit_sha"
+              runs_raw = gh_json(f"repos/{repo}/actions/runs?head_sha={merge_sha}&event=push&per_page=10")
+              runs = runs_raw.get("workflow_runs", []) if isinstance(runs_raw, dict) else []
+              by_name = {
+                  str(r.get("name")): str(r.get("conclusion") or r.get("status"))
+                  for r in runs
+                  if isinstance(r, dict)
+              }
+              if by_name.get("Windows CI") == "success" and by_name.get("Desktop CI") == "success":
+                  return True, f"#{superseded_num} merged ({merge_sha[:8]}) with green master Windows CI + Desktop CI"
+              return False, f"#{superseded_num} merged ({merge_sha[:8]}) but master CI not green yet ({by_name})"
 
           def get_pr_comments(pr_num: int) -> list[dict]:
               raw = gh_json(f"repos/{repo}/issues/{pr_num}/comments?per_page=100")
@@ -118,11 +171,16 @@ jobs:
           if event_name == "push":
               time.sleep(12)
 
+          is_master_ok, master_status = master_ci_healthy()
+          if not is_master_ok:
+              print(f"[PAUSED] Latest master CI is red ({master_status}). Skipping behind-PR syncing and superseded tagging until master recovers.")
+              raise SystemExit(0)
+
           subprocess.run(["git", "fetch", "origin", "master"], check=True)
           master_sha = subprocess.check_output(["git", "rev-parse", "origin/master"], text=True).strip()
 
-          raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=50")
-          if not isinstance(raw_prs, list):
+          raw_prs = gh_json_pages(f"repos/{repo}/pulls?state=open&base=master")
+          if not raw_prs:
               print("No open PRs found.")
               raise SystemExit(0)
 
@@ -154,31 +212,52 @@ jobs:
               head_ref = ((detail.get("head") or {}).get("ref")) or ""
               head_sha = ((detail.get("head") or {}).get("sha")) or ""
               labels = {lbl["name"] for lbl in (detail.get("labels") or []) if isinstance(lbl, dict)}
+              if labels & {"hold", "do-not-merge", "ready-to-close"}:
+                  print(f"[SKIP] PR #{num} is paused/close-pending ({sorted(labels)}).")
+                  continue
               is_strict_stitch = author in STITCH_BOT_LOGINS
+              if not is_strict_stitch and author != repo_owner:
+                  print(f"[SKIP] PR #{num} is not authored by Owner or Stitch Loop (author={author}).")
+                  continue
 
               comments: list[dict] | None = None
               if state == "dirty" and is_strict_stitch:
                   comments = get_pr_comments(num)
                   superseded_ref = is_confirmed_superseded_by_stitch(comments)
                   if superseded_ref:
-                      print(f"Auto-closing superseded duplicate Stitch PR #{num} (superseded by {superseded_ref}).")
-                      subprocess.run(
-                          ["gh", "label", "create", "superseded", "--repo", repo, "--color", "cfd3d7", "--description", "Superseded by another merged PR", "--force"],
-                          capture_output=True,
-                          text=True,
-                      )
-                      subprocess.run(["gh", "pr", "edit", str(num), "--repo", repo, "--add-label", "superseded"], check=False)
-                      subprocess.run(["gh", "pr", "merge", str(num), "--repo", repo, "--disable-auto"], capture_output=True, text=True)
-                      subprocess.run(
-                          [
-                              "gh", "pr", "close", str(num), "--repo", repo,
-                              "--comment", f"Auto-closed as superseded by {superseded_ref} per Stitch confirmation.",
-                              "--delete-branch",
-                          ],
-                          check=False,
-                      )
-                      closed_count += 1
-                      continue
+                      ref_num = superseded_ref.lstrip("#")
+                      verified, evidence = verify_pr_merged_with_green_master(ref_num)
+                      if verified:
+                          # Per owner policy: LABEL ONLY (never auto-close). Owner clicks Close after reviewing.
+                          print(f"Flagging verified superseded PR #{num} as ready-to-close ({evidence}).")
+                          subprocess.run(
+                              ["gh", "label", "create", "ready-to-close", "--repo", repo, "--color", "6e7781", "--description", "Candidate for manual close (superseded or abandoned)", "--force"],
+                              capture_output=True,
+                              text=True,
+                          )
+                          subprocess.run(
+                              ["gh", "label", "create", "superseded", "--repo", repo, "--color", "cfd3d7", "--description", "Superseded by another merged PR", "--force"],
+                              capture_output=True,
+                              text=True,
+                          )
+                          subprocess.run(["gh", "pr", "edit", str(num), "--repo", repo, "--add-label", "ready-to-close", "--add-label", "superseded"], check=False)
+                          marker = f"<!-- hugur-ready-to-close:{ref_num} -->"
+                          if not any(marker in (c.get("body") or "") for c in comments):
+                              subprocess.run(
+                                  [
+                                      "gh", "pr", "comment", str(num), "--repo", repo,
+                                      "--body", (
+                                          f"{marker}\n"
+                                          f"### 🏷️ Ready to Close (`ready-to-close`)\n"
+                                          f"Confirmed superseded: {evidence}.\n\n"
+                                          "_Label only — left open for owner click-to-close._"
+                                      ),
+                                  ],
+                                  check=False,
+                              )
+                          closed_count += 1
+                          continue
+                      print(f"[SKIP] PR #{num} claims superseded by {superseded_ref}, not verified yet: {evidence}")
 
               files_set = get_pr_files(num)
               is_stitch = "stitch-loop" in labels or is_strict_stitch or head_ref.startswith("stitch/")
@@ -242,6 +321,9 @@ jobs:
               overlaps = overlap_map.get(num, [])
 
               if state == "behind":
+                  if not bot_pat:
+                      print(f"[SKIP] BOT_PAT unset; cannot update behind PR #{num}.")
+                      continue
                   if behind_updated >= max_updates:
                       continue
                   # Defer PRs that overlap with a higher-priority auto-merge PR already updated in this run
@@ -301,6 +383,9 @@ jobs:
                       if res.returncode == 0 and (
                           "RESOLVED_CONFLICTS=" in res.stdout or "MERGED_CLEANLY=" in res.stdout
                       ):
+                          if not bot_pat:
+                              print(f"[SKIP] BOT_PAT unset; cannot push AI conflict resolution for PR #{num}.")
+                              continue
                           push = subprocess.run(
                               ["git", "push", "origin", f"HEAD:{head_ref}"],
                               capture_output=True,

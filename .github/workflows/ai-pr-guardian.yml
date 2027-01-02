@@ -15,11 +15,15 @@ permissions:
   issues: write
 
 jobs:
-  # 1. Conflict Resolution (Same-repo / Stitch PRs only)
+  # 1. Conflict Resolution (Owner + Stitch Loop PRs; skips Dependabot & forks)
   resolve-conflicts:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      !github.event.pull_request.draft &&
+      (github.event.pull_request.user.login == github.repository_owner ||
+       github.event.pull_request.user.login == 'google-labs-stitch' ||
+       github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
+       github.event.pull_request.user.login == 'app/google-labs-stitch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -47,6 +51,7 @@ jobs:
         id: resolve
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HUGUR_TRUST_ROOT_PATH: /tmp/trusted-bot/check_trust_root.py
@@ -90,13 +95,17 @@ jobs:
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Dual-Model Re-Audit + Conflict Coach + Labels + Auto-Approve + Auto-Merge
+  # 2. AI Code Review + Dual-Model Re-Audit + Conflict Coach + Labels + Auto-Approve + Auto-Merge (Owner + Stitch Loop; skips Dependabot & forks)
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
-      needs.resolve-conflicts.outputs.pushed_fix != 'true'
+      needs.resolve-conflicts.outputs.pushed_fix != 'true' &&
+      (github.event.pull_request.user.login == github.repository_owner ||
+       github.event.pull_request.user.login == 'google-labs-stitch' ||
+       github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
+       github.event.pull_request.user.login == 'app/google-labs-stitch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -109,26 +118,83 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
-          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
-          gh pr view "$PR_NUMBER" --json labels -q '.labels[].name' > /tmp/pr_labels.txt
-          gh pr view "$PR_NUMBER" --json comments > /tmp/pr_comments.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
 
-      - name: Run NVIDIA NIM AI Review (or Dual-Model Re-Audit for Approved Trust-Root Stitch PRs)
+          repo = os.environ["REPO"]
+          pr = os.environ["PR_NUMBER"]
+
+          files_out = subprocess.check_output(
+              ["gh", "pr", "view", pr, "--repo", repo, "--json", "files", "-q", ".files[].path"],
+              text=True,
+          )
+          Path("/tmp/pr_files.txt").write_text(files_out, encoding="utf-8")
+
+          labels_out = subprocess.check_output(
+              ["gh", "pr", "view", pr, "--repo", repo, "--json", "labels", "-q", ".labels[].name"],
+              text=True,
+          )
+          Path("/tmp/pr_labels.txt").write_text(labels_out, encoding="utf-8")
+
+          comments_out = subprocess.check_output(
+              ["gh", "pr", "view", pr, "--repo", repo, "--json", "comments"],
+              text=True,
+          )
+          Path("/tmp/pr_comments.json").write_text(comments_out, encoding="utf-8")
+
+          diff_proc = subprocess.run(
+              ["gh", "pr", "diff", pr, "--repo", repo],
+              capture_output=True,
+              text=True,
+          )
+          if diff_proc.returncode == 0:
+              Path("/tmp/pr.diff").write_text(diff_proc.stdout, encoding="utf-8")
+          else:
+              # Handle GitHub HTTP 406 PullRequest.diff too_large (>20,000 lines) cleanly
+              print(f"[INFO] gh pr diff fallback ({diff_proc.returncode}): {diff_proc.stderr.strip()[:200]}")
+              pages = subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100"],
+                  text=True,
+              )
+              chunks: list[str] = []
+              all_names: list[str] = []
+              for page in json.loads(pages):
+                  if not isinstance(page, list):
+                      continue
+                  for entry in page:
+                      if not isinstance(entry, dict):
+                          continue
+                      fname = str(entry.get("filename") or "")
+                      if fname:
+                          all_names.append(fname)
+                      patch = entry.get("patch")
+                      if patch and fname:
+                          chunks.append(f"diff --git a/{fname} b/{fname}\n--- a/{fname}\n+++ b/{fname}\n{patch}\n")
+              if all_names:
+                  Path("/tmp/pr_files.txt").write_text("\n".join(all_names) + "\n", encoding="utf-8")
+              Path("/tmp/pr.diff").write_text("".join(chunks), encoding="utf-8")
+          PY
+
+      - name: Run NVIDIA NIM AI Review (or Dual-Model Re-Audit for Approved Scoped Stitch PRs)
         id: review
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           IS_STITCH="false"
-          if [[ "$PR_AUTHOR" == "google-labs-stitch" || "$PR_AUTHOR" == "google-labs-stitch[bot]" || "$HEAD_REF" == stitch/* ]]; then
+          if [[ "$PR_AUTHOR" == "google-labs-stitch" || "$PR_AUTHOR" == "google-labs-stitch[bot]" || "$PR_AUTHOR" == "app/google-labs-stitch" ]]; then
             IS_STITCH="true"
           fi
 
           if [[ "$IS_STITCH" == "true" ]] && grep -qx "trust-root-approved" /tmp/pr_labels.txt && grep -qx "dual-model-verified" /tmp/pr_labels.txt; then
-            echo "Stitch PR already has trust-root-approved + dual-model-verified; running Dual-Model re-audit."
+            echo "Strict Stitch PR already has trust-root-approved + dual-model-verified; running Dual-Model re-audit."
             echo "reaudit_mode=true" >> "$GITHUB_OUTPUT"
             python3 .github/scripts/ai_pr_bot.py audit-trust-root /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json
           else
@@ -185,7 +251,20 @@ jobs:
           blocked_files = [f.strip() for f in os.environ.get("BLOCKED_FILES", "").split(",") if f.strip()]
           reaudit_mode = os.environ.get("REAUDIT_MODE", "false") == "true"
           gh_token = os.environ["GITHUB_TOKEN"]
-          bot_pat = os.environ.get("BOT_PAT") or gh_token
+          bot_pat = (os.environ.get("BOT_PAT") or "").strip()
+
+          existing_labels = {
+              ln.strip()
+              for ln in Path("/tmp/pr_labels.txt").read_text(encoding="utf-8").splitlines()
+              if ln.strip()
+          }
+          hold_labels = {"hold", "do-not-merge", "ready-to-close"}
+          is_held = bool(existing_labels & hold_labels)
+          is_dependency_pr = "dependencies" in existing_labels or pr_author in (
+              "dependabot[bot]",
+              "app/dependabot",
+          )
+          has_owner_trust_label = "trust-root-approved" in existing_labels
 
           is_strict_stitch = pr_author in STITCH_BOT_LOGINS
           is_stitch = is_strict_stitch or head_ref.startswith("stitch/")
@@ -200,11 +279,18 @@ jobs:
 
           decision = str(data.get("decision", "COMMENT")).upper()
           diff_truncated = bool(data.get("diff_truncated", False))
+          large_diff_chunked = bool(data.get("large_diff_chunked", False))
+          chunks_reviewed = int(data.get("chunks_reviewed", 1) or 1)
           issues = data.get("issues", []) or []
-          hard_protected = data.get("touched_protected_paths", []) or []
+          hard_protected = data.get("touched_protected_paths", []) or data.get("touched_hard_protected_paths", []) or []
           scoped_trust = data.get("touched_scoped_trust_root_paths", []) or []
           dual_checked = bool(data.get("dual_model_checked", False))
           dual_passed = bool(data.get("dual_model_passed", False))
+          summary_lower = str(data.get("summary") or "").lower()
+          looks_superseded = any(
+              tok in summary_lower
+              for tok in ("superseded", "duplicate", "already merged", "obsolete")
+          )
 
           issue_files_sig = ",".join(
               sorted({
@@ -230,18 +316,22 @@ jobs:
           if rework_capped:
               decision = "COMMENT"
 
+          # Hard-protected paths NEVER receive automatic trust-root-approved labels.
           auto_trust_root = (
               bool(data.get("auto_trust_root_approved", False))
               and dual_checked
               and dual_passed
-              and is_stitch
-              and (reaudit_mode or not hard_protected)
+              and is_strict_stitch
+              and not hard_protected
+              and not is_held
               and conflict_status != "blocked"
           )
 
           can_auto_merge = (
               data.get("safe_to_auto_merge") is True
-              and (reaudit_mode or not hard_protected)
+              and not hard_protected
+              and not is_held
+              and not is_dependency_pr
               and conflict_status != "blocked"
               and not rework_capped
           )
@@ -252,13 +342,25 @@ jobs:
           ) or "_No actionable issues found. No further code changes requested._"
 
           notes = []
+          if is_held:
+              notes.append(
+                  "> **Hold Gate:** PR has a hold/close-pending label (`hold`, `do-not-merge`, or `ready-to-close`). Auto-approve and auto-merge skipped."
+              )
+          if is_dependency_pr:
+              notes.append(
+                  "> **Dependency Gate:** Dependabot/dependency PRs are not auto-approved or auto-merged without explicit owner review."
+              )
           if hard_protected and not reaudit_mode:
               notes.append(
-                  f"> **Hard Security Gate:** Critical governance/security paths modified (`{', '.join(hard_protected)}`). Auto-trust-root, auto-approve, and auto-merge disabled; human review required."
+                  f"> **Hard Security Gate:** Critical governance/security paths modified (`{', '.join(hard_protected)}`). Auto-trust-root and auto-merge disabled."
+              )
+          if large_diff_chunked and not diff_truncated:
+              notes.append(
+                  f"> **Chunked Large-Diff Review:** Reviewed all {chunks_reviewed} priority-ordered chunks (security & core logic first)."
               )
           if diff_truncated:
               notes.append(
-                  "> **Large Diff Notice:** Diff exceeded 280,000 characters and was truncated. Automated rework requests (`REQUEST_CHANGES`) and auto-merge are disabled to prevent false-positive loops; human review required."
+                  "> **Large Diff Notice:** Diff exceeded chunk budget and remaining low-priority files were truncated. Automated `REQUEST_CHANGES` and auto-merge are disabled."
               )
           if rework_capped:
               reason = (
@@ -267,16 +369,16 @@ jobs:
                   else f"maximum of {MAX_REWORK_REQUESTS} automated `REQUEST_CHANGES` cycles reached"
               )
               notes.append(
-                  f"> **Anti-Loop Guard:** Pausing further automated rework pings ({reason}); human review required."
+                  f"> **Anti-Loop Guard:** Pausing further automated rework pings ({reason}); owner triage requested."
               )
           if dual_checked:
-              if reaudit_mode and auto_trust_root:
-                  notes.append(
-                      f"> **Dual-Model Trust-Root Re-Audit:** PASSED unanimously (`{data.get('model_used')}`). Re-approving PR and keeping auto-merge active."
-                  )
-              elif auto_trust_root:
+              if auto_trust_root and bot_pat:
                   notes.append(
                       f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`. Applying `trust-root-approved`."
+                  )
+              elif auto_trust_root and not bot_pat:
+                  notes.append(
+                      f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`), but `BOT_PAT` is not configured; waiting for secret/owner to apply `trust-root-approved`."
                   )
               else:
                   notes.append(
@@ -284,7 +386,7 @@ jobs:
                   )
           if conflict_status == "blocked":
               notes.append(
-                  "> **Conflict Gate:** Merge conflicts exist in protected, frozen, or multi-file paths. Requesting Stitch Loop / manual conflict resolution."
+                  "> **Conflict Gate:** Merge conflicts exist in protected, frozen, or multi-file paths. Requesting Stitch Loop conflict resolution."
               )
 
           notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
@@ -306,19 +408,22 @@ jobs:
               f"**Findings:**\n{issues_md}\n"
               f"{attempt_footer}"
           )
+          Path("/tmp/review_comment.md").write_text(body, encoding="utf-8")
 
-          # 1. Post Review Comment (BOT_PAT only on un-capped, non-truncated REQUEST_CHANGES)
+          # 1. Post Review Comment (BOT_PAT only on un-capped, non-truncated, non-held REQUEST_CHANGES)
           comment_env = os.environ.copy()
           comment_env["GH_TOKEN"] = (
-              bot_pat if (decision == "REQUEST_CHANGES" and not diff_truncated and not rework_capped) else gh_token
+              bot_pat
+              if (bot_pat and decision == "REQUEST_CHANGES" and not diff_truncated and not rework_capped and not is_held)
+              else gh_token
           )
-          subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
+          subprocess.run(["gh", "pr", "comment", pr, "--body-file", "/tmp/review_comment.md"], env=comment_env, check=True)
 
           # 1b. If conflict was blocked on a strict Stitch PR, ping Stitch Loop once per base:head SHA to resolve it
           pat_env = os.environ.copy()
           pat_env["GH_TOKEN"] = bot_pat
 
-          if conflict_status == "blocked" and is_strict_stitch and blocked_files:
+          if conflict_status == "blocked" and is_strict_stitch and blocked_files and bot_pat and not is_held:
               coach_marker = f"<!-- hugur-conflict-coach:{base_sha[:12]}:{head_sha[:12]} -->"
               already_coached = any(coach_marker in (c.get("body") or "") for c in existing_comments)
               if not already_coached:
@@ -332,15 +437,21 @@ jobs:
                       "Preserve all latest `master` fixes alongside this PR's changes, run local verification gates, and push. "
                       "If this PR is completely superseded by an already-merged PR on `master`, reply stating `superseded by #<PR>` and that it `can be safely closed`.\n"
                   )
-                  subprocess.run(["gh", "pr", "comment", pr, "--body", coach_body], env=pat_env, check=False)
+                  Path("/tmp/conflict_coach.md").write_text(coach_body, encoding="utf-8")
+                  subprocess.run(["gh", "pr", "comment", pr, "--body-file", "/tmp/conflict_coach.md"], env=pat_env, check=False)
 
-          # 2. Auto-Manage Status & Subsystem Labels
+          # 2. Graduated Status & Subsystem Labels (reduces needs-human-review spam!)
           gh_env = os.environ.copy()
           gh_env["GH_TOKEN"] = gh_token
 
           status_defs = {
               "ai-approved": ("0e8a16", "Approved by HUGUR AI PR Guardian"),
-              "needs-human-review": ("d93f0b", "Protected files, large diff, or rework cap; human review required"),
+              "ai-reviewed-low-risk": ("2da44e", "AI approved low-risk change; owner merge confirmation only"),
+              "ai-commented": ("c5def5", "AI left informational comments; no blocking issues"),
+              "needs-conflict-fix": ("fb8c00", "Merge conflict handed to Stitch Loop for resolution"),
+              "large-diff-review": ("5319e7", "Large PR exceeded chunk budget; owner skim of remaining files"),
+              "ready-to-close": ("6e7781", "Candidate for manual close (superseded or abandoned)"),
+              "needs-human-review": ("d93f0b", "Genuine security blocker, dual-model failure, or stuck PR"),
               "ai-changes-requested": ("fbca04", "AI PR Guardian requested code fixes"),
           }
           area_defs = {
@@ -354,22 +465,31 @@ jobs:
               "area:docs": ("008672", "Documentation and changelogs"),
           }
 
-          if can_auto_merge:
+          risk_upper = str(data.get("risk_level", "MEDIUM")).upper()
+          if is_held:
+              target_status = "ready-to-close" if "ready-to-close" in existing_labels else ""
+          elif can_auto_merge and bot_pat:
               target_status = "ai-approved"
-          elif (
-              (hard_protected and not reaudit_mode)
-              or conflict_status == "blocked"
-              or (dual_checked and not dual_passed)
-              or diff_truncated
-              or rework_capped
-          ):
+          elif conflict_status == "blocked":
+              target_status = "needs-conflict-fix"
+          elif dual_checked and not dual_passed:
               target_status = "needs-human-review"
+          elif rework_capped:
+              target_status = "ready-to-close" if looks_superseded else "needs-human-review"
           elif decision == "REQUEST_CHANGES":
               target_status = "ai-changes-requested"
-          else:
+          elif diff_truncated:
+              target_status = "large-diff-review"
+          elif decision == "APPROVE" and risk_upper == "LOW" and (pr_author == repo_owner or has_owner_trust_label or is_dependency_pr):
+              target_status = "ai-reviewed-low-risk"
+          elif hard_protected and not has_owner_trust_label:
               target_status = "needs-human-review"
+          elif decision == "APPROVE" and risk_upper == "LOW":
+              target_status = "ai-reviewed-low-risk"
+          else:
+              target_status = "ai-commented"
 
-          labels_to_add: set[str] = {target_status}
+          labels_to_add: set[str] = {target_status} if target_status else set()
           if is_stitch:
               labels_to_add.add("stitch-loop")
           if auto_trust_root:
@@ -399,14 +519,15 @@ jobs:
                   text=True,
               )
 
-          for old_status in status_defs:
-              if old_status != target_status:
-                  subprocess.run(
-                      ["gh", "pr", "edit", pr, "--remove-label", old_status],
-                      env=gh_env,
-                      capture_output=True,
-                      text=True,
-                  )
+          if target_status:
+              for old_status in status_defs:
+                  if old_status != target_status and old_status in existing_labels:
+                      subprocess.run(
+                          ["gh", "pr", "edit", pr, "--remove-label", old_status],
+                          env=gh_env,
+                          capture_output=True,
+                          text=True,
+                      )
 
           if labels_to_add:
               cmd = ["gh", "pr", "edit", pr]
@@ -414,8 +535,8 @@ jobs:
                   cmd.extend(["--add-label", lbl])
               subprocess.run(cmd, env=gh_env, check=False)
 
-          # 3. Scoped Trust-Root Auto-Label via BOT_PAT
-          if auto_trust_root and not reaudit_mode:
+          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (never on hard-protected paths!)
+          if auto_trust_root and not reaudit_mode and bot_pat:
               lbl_res = subprocess.run(
                   ["gh", "pr", "edit", pr, "--add-label", "trust-root-approved"],
                   env=pat_env,
@@ -444,8 +565,8 @@ jobs:
                                   text=True,
                               )
 
-          # 4. Approve Safe / Dual-Model Re-Audited Stitch PRs & Enable Native Auto-Merge
-          if can_auto_merge:
+          # 4. Approve Safe Stitch PRs & Enable Native Auto-Merge (strictly requires BOT_PAT)
+          if can_auto_merge and bot_pat:
               if pr_author != repo_owner:
                   approve_body = (
                       f"Auto re-approved after unanimous Dual-Model Trust-Root re-audit ({data.get('model_used')})."

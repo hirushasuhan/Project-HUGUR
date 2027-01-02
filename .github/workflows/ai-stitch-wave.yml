@@ -1,0 +1,353 @@
+name: AI Stitch Wave Batcher
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, synchronize]
+    branches: [master]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      max_per_wave:
+        description: "Max Stitch PRs combined into one draft wave PR"
+        required: false
+        default: "10"
+        type: string
+      min_wave_size:
+        description: "Minimum Stitch PRs per subsystem before creating a draft wave"
+        required: false
+        default: "2"
+        type: string
+
+concurrency:
+  group: ai-stitch-wave-master
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  batch-stitch-waves:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       !github.event.pull_request.draft &&
+       (github.event.pull_request.user.login == github.repository_owner ||
+        github.event.pull_request.user.login == 'google-labs-stitch' ||
+        github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
+        github.event.pull_request.user.login == 'app/google-labs-stitch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted master branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Cache trusted AI bot scripts strictly from origin/master
+        run: |
+          git fetch origin master
+          mkdir -p /tmp/trusted-bot
+          git show "origin/master:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/master:tools/check_trust_root.py" > /tmp/trusted-bot/check_trust_root.py
+
+      - name: Tag merged wave source PRs (ready-to-close) & build subsystem draft waves
+        env:
+          GH_TOKEN: ${{ secrets.BOT_PAT }}
+          FALLBACK_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          MAX_PER_WAVE: ${{ github.event.inputs.max_per_wave || '10' }}
+          MIN_WAVE_SIZE: ${{ github.event.inputs.min_wave_size || '2' }}
+          HUGUR_TRUST_ROOT_PATH: /tmp/trusted-bot/check_trust_root.py
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import time
+          from collections import defaultdict
+
+          STITCH_BOT_LOGINS = {"google-labs-stitch", "google-labs-stitch[bot]", "app/google-labs-stitch"}
+          SKIP_LABELS = {"hold", "do-not-merge", "ready-to-close", "needs-human-review", "in-stitch-wave", "superseded"}
+          WAVE_BRANCH_PREFIX = "dev/stitch-wave-"
+
+          spec = importlib.util.spec_from_file_location("hugur_ai_pr_bot", "/tmp/trusted-bot/ai_pr_bot.py")
+          assert spec is not None and spec.loader is not None
+          bot = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(bot)
+
+          repo = os.environ["REPO"]
+          repo_owner = os.environ["REPO_OWNER"]
+          allowed_authors = STITCH_BOT_LOGINS | {repo_owner}
+          bot_pat = (os.environ.get("GH_TOKEN") or "").strip()
+          read_token = bot_pat or os.environ.get("FALLBACK_GH_TOKEN", "")
+          os.environ["GH_TOKEN"] = read_token
+          try:
+              max_per_wave = max(2, min(20, int(os.environ.get("MAX_PER_WAVE", "10"))))
+          except ValueError:
+              max_per_wave = 10
+          try:
+              min_wave_size = max(2, min(10, int(os.environ.get("MIN_WAVE_SIZE", "2"))))
+          except ValueError:
+              min_wave_size = 2
+
+          def gh_json_pages(endpoint: str) -> list[dict]:
+              sep = "&" if "?" in endpoint else "?"
+              raw = subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", f"{endpoint}{sep}per_page=100"],
+                  text=True,
+              )
+              out: list[dict] = []
+              for page in json.loads(raw):
+                  if isinstance(page, list):
+                      out.extend(x for x in page if isinstance(x, dict))
+              return out
+
+          def gh_json(endpoint: str) -> object:
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True))
+
+          def ensure_label(name: str, color: str, desc: str) -> None:
+              subprocess.run(
+                  ["gh", "label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force"],
+                  capture_output=True,
+                  text=True,
+              )
+
+          def master_ci_healthy() -> tuple[bool, str]:
+              raw = gh_json(f"repos/{repo}/actions/runs?branch=master&event=push&per_page=20")
+              runs = raw.get("workflow_runs", []) if isinstance(raw, dict) else []
+              for wf_name in ("Windows CI", "Desktop CI"):
+                  latest = next(
+                      (r for r in runs if isinstance(r, dict) and r.get("name") == wf_name and r.get("status") == "completed"),
+                      None,
+                  )
+                  if latest and latest.get("conclusion") == "failure":
+                      return False, f"{wf_name} run {latest.get('id')} failed on {str(latest.get('head_sha', ''))[:8]}"
+              return True, "ok"
+
+          def green_master_for_sha(merge_sha: str) -> tuple[bool, dict[str, str]]:
+              raw = gh_json(f"repos/{repo}/actions/runs?head_sha={merge_sha}&event=push&per_page=10")
+              runs = raw.get("workflow_runs", []) if isinstance(raw, dict) else []
+              by_name = {
+                  str(r.get("name")): str(r.get("conclusion") or r.get("status"))
+                  for r in runs
+                  if isinstance(r, dict)
+              }
+              ok = by_name.get("Windows CI") == "success" and by_name.get("Desktop CI") == "success"
+              return ok, by_name
+
+          # 1. Post-merge wave cleanup: tag covered source Stitch PRs as ready-to-close (LABEL ONLY!)
+          closed_prs = gh_json_pages(f"repos/{repo}/pulls?state=closed&base=master")
+          for wpr in closed_prs[:40]:
+              head_ref = str((wpr.get("head") or {}).get("ref") or "")
+              if not head_ref.startswith(WAVE_BRANCH_PREFIX) or not wpr.get("merged_at"):
+                  continue
+              merge_sha = str(wpr.get("merge_commit_sha") or "")
+              body = str(wpr.get("body") or "")
+              m = re.search(r"<!--\s*hugur-wave-covers:([0-9,\s]+)\s*-->", body)
+              if not merge_sha or not m:
+                  continue
+              ok, ci_map = green_master_for_sha(merge_sha)
+              if not ok:
+                  continue
+              covered_nums = [x.strip() for x in m.group(1).split(",") if x.strip().isdigit()]
+              wave_num = wpr.get("number")
+              for src_num in covered_nums:
+                  try:
+                      src_detail = gh_json(f"repos/{repo}/pulls/{src_num}")
+                  except subprocess.CalledProcessError:
+                      continue
+                  if not isinstance(src_detail, dict) or src_detail.get("state") != "open":
+                      continue
+                  src_labels = {lbl["name"] for lbl in (src_detail.get("labels") or []) if isinstance(lbl, dict)}
+                  if "ready-to-close" in src_labels:
+                      continue
+                  ensure_label("ready-to-close", "6e7781", "Candidate for manual close (superseded or abandoned)")
+                  ensure_label("superseded", "cfd3d7", "Superseded by another merged PR")
+                  subprocess.run(
+                      ["gh", "pr", "edit", src_num, "--repo", repo, "--remove-label", "in-stitch-wave"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  subprocess.run(
+                      ["gh", "pr", "edit", src_num, "--repo", repo, "--add-label", "ready-to-close", "--add-label", "superseded"],
+                      check=False,
+                  )
+                  subprocess.run(
+                      [
+                          "gh", "pr", "comment", src_num, "--repo", repo,
+                          "--body", (
+                              f"<!-- hugur-ready-to-close-wave:{wave_num} -->\n"
+                              f"### 🏷️ Covered by Merged Wave PR #{wave_num} (`ready-to-close`)\n"
+                              f"- **Merge commit:** `{merge_sha[:8]}`\n"
+                              f"- **Post-merge `master` CI:** `{ci_map}`\n\n"
+                              "_Label only — left open for owner click-to-close._"
+                          ),
+                      ],
+                      check=False,
+                  )
+                  print(f"[TAGGED] Source PR #{src_num} -> ready-to-close (wave #{wave_num})")
+
+          # 2. Pause new wave creation if master CI is red
+          healthy, status_msg = master_ci_healthy()
+          if not healthy:
+              print(f"[PAUSED] Latest master CI is red ({status_msg}). Skipping new wave creation.")
+              raise SystemExit(0)
+
+          # 3. Paginated scan across ALL 50-100+ open PRs (strict Stitch-only!)
+          open_prs = gh_json_pages(f"repos/{repo}/pulls?state=open&base=master")
+          active_wave_areas: set[str] = set()
+          for item in open_prs:
+              href = str((item.get("head") or {}).get("ref") or "")
+              if href.startswith(WAVE_BRANCH_PREFIX):
+                  parts = href[len(WAVE_BRANCH_PREFIX):].split("-")
+                  if parts:
+                      active_wave_areas.add(parts[0])
+
+          hard_protected = bot.get_hard_protected_paths()
+          buckets: dict[str, list[dict]] = defaultdict(list)
+
+          for item in open_prs:
+              if item.get("draft"):
+                  continue
+              head_repo = (item.get("head") or {}).get("repo") or {}
+              if head_repo.get("full_name") != repo:
+                  continue
+              author = str((item.get("user") or {}).get("login") or "")
+              if author not in allowed_authors:
+                  continue
+              labels = {lbl["name"] for lbl in (item.get("labels") or []) if isinstance(lbl, dict)}
+              if labels & SKIP_LABELS:
+                  continue
+
+              pr_num = int(item["number"])
+              head_ref = str((item.get("head") or {}).get("ref") or "")
+              files = gh_json_pages(f"repos/{repo}/pulls/{pr_num}/files")
+              file_paths = [str(f.get("filename") or "") for f in files if f.get("filename")]
+              if not file_paths:
+                  continue
+
+              # Keep hard-protected red-line PRs out of automatic wave batches,
+              # but allow strict pin-only SHA refreshes (e.g. tools/check_n_plus_1.py tree SHA line).
+              hard_hits = [fp for fp in file_paths if bot.matches_any(fp, hard_protected)]
+              if hard_hits:
+                  all_pin_only = True
+                  for fp in hard_hits:
+                      entry = next((f for f in files if f.get("filename") == fp), None)
+                      patch = str((entry or {}).get("patch") or "")
+                      synth = f"diff --git a/{fp} b/{fp}\n--- a/{fp}\n+++ b/{fp}\n{patch}\n"
+                      if not bot.is_pin_only_refresh_diff(fp, synth):
+                          all_pin_only = False
+                          break
+                  if not all_pin_only:
+                      print(f"[SKIP] Stitch PR #{pr_num} touches hard-protected files ({hard_hits}); keeping outside wave.")
+                      continue
+
+              area = bot.classify_wave_area(file_paths)
+              buckets[area].append({
+                  "number": pr_num,
+                  "title": str(item.get("title") or ""),
+                  "head_ref": head_ref,
+                  "files": set(file_paths),
+              })
+
+          print("Eligible Stitch buckets:", {k: [p["number"] for p in v] for k, v in buckets.items()})
+          if not bot_pat:
+              print("[DRY-RUN] BOT_PAT is not configured; printed wave plan only (no branch push / draft PR created).")
+              raise SystemExit(0)
+
+          subprocess.run(["git", "config", "user.name", "hugur-ai-bot[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "hugur-ai-bot@users.noreply.github.com"], check=True)
+          subprocess.run(["git", "fetch", "origin", "master"], check=True)
+          master_sha = subprocess.check_output(["git", "rev-parse", "origin/master"], text=True).strip()
+          stamp = time.strftime("%Y%m%d%H%M", time.gmtime())
+
+          for area in ("ui", "desktop", "research", "core", "tooling"):
+              candidates = buckets.get(area, [])
+              if len(candidates) < min_wave_size:
+                  continue
+              if area in active_wave_areas:
+                  print(f"[SKIP] Active wave already open for subsystem '{area}'.")
+                  continue
+
+              branch_name = f"{WAVE_BRANCH_PREFIX}{area}-{stamp}"
+              subprocess.run(["git", "checkout", "-B", branch_name, "origin/master"], check=True)
+              included: list[dict] = []
+              skipped: list[tuple[dict, str]] = []
+
+              for cand in candidates[:max_per_wave]:
+                  num = cand["number"]
+                  href = cand["head_ref"]
+                  fetch = subprocess.run(["git", "fetch", "origin", href], capture_output=True, text=True)
+                  if fetch.returncode != 0:
+                      skipped.append((cand, "fetch failed"))
+                      continue
+                  merge = subprocess.run(
+                      ["git", "merge", "--no-edit", f"origin/{href}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if merge.returncode == 0:
+                      included.append(cand)
+                  else:
+                      subprocess.run(["git", "merge", "--abort"], capture_output=True, check=False)
+                      skipped.append((cand, "merge conflict"))
+
+              if len(included) < min_wave_size:
+                  print(f"[SKIP] Wave '{area}' had only {len(included)} clean PR(s) after conflict filtering.")
+                  subprocess.run(["git", "checkout", "master"], capture_output=True, check=False)
+                  continue
+
+              push = subprocess.run(["git", "push", "-u", "origin", branch_name], capture_output=True, text=True)
+              if push.returncode != 0:
+                  print(f"[WARN] Wave push failed for '{area}': {push.stderr.strip()}")
+                  subprocess.run(["git", "checkout", "master"], capture_output=True, check=False)
+                  continue
+
+              inc_nums = ",".join(str(p["number"]) for p in included)
+              inc_lines = "\n".join(f"- #{p['number']}: {p['title']}" for p in included)
+              skip_lines = "\n".join(f"- #{p['number']} ({reason}): {p['title']}" for p, reason in skipped) or "_None_"
+              pr_body = (
+                  f"<!-- hugur-wave-covers:{inc_nums} -->\n"
+                  f"## Automated Stitch Wave — `{area}` ({len(included)} PRs)\n\n"
+                  f"Base: `master` @ `{master_sha[:8]}`\n\n"
+                  f"### Included PRs\n{inc_lines}\n\n"
+                  f"### Skipped (Conflicting / Fetch Failed)\n{skip_lines}\n\n"
+                  "_Once this wave PR passes CI and merges, and post-merge `master` CI is green, "
+                  "each covered source PR will automatically be tagged `ready-to-close` (label only — never auto-closed)._"
+              )
+              with open("/tmp/wave_pr.md", "w", encoding="utf-8") as fh:
+                  fh.write(pr_body)
+
+              create = subprocess.run(
+                  [
+                      "gh", "pr", "create", "--repo", repo, "--draft",
+                      "--base", "master", "--head", branch_name,
+                      "--title", f"ci(wave): Stitch {area} wave ({len(included)} PRs: {', '.join('#' + str(p['number']) for p in included)})",
+                      "--body-file", "/tmp/wave_pr.md",
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if create.returncode == 0:
+                  wave_url = create.stdout.strip()
+                  print(f"[CREATED] Draft wave PR for '{area}': {wave_url}")
+                  ensure_label("in-stitch-wave", "1d76db", "Included in an active Stitch wave draft PR")
+                  for p in included:
+                      subprocess.run(["gh", "pr", "edit", str(p["number"]), "--repo", repo, "--add-label", "in-stitch-wave"], check=False)
+                      subprocess.run(
+                          ["gh", "pr", "comment", str(p["number"]), "--repo", repo, "--body", f"Included in automated `{area}` draft wave PR: {wave_url}"],
+                          check=False,
+                      )
+              subprocess.run(["git", "checkout", "master"], capture_output=True, check=False)
+          PY
