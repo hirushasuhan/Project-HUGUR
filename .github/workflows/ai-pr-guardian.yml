@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       pushed_fix: ${{ steps.resolve.outputs.pushed_fix }}
+      blocked_files: ${{ steps.resolve.outputs.blocked_files }}
+      base_sha: ${{ steps.resolve.outputs.base_sha }}
     steps:
       - name: Checkout PR branch (with PAT so CI re-triggers on push)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,10 +49,14 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
+          BASE_SHA=$(git rev-parse "origin/${BASE_REF}")
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+
           LAST_MSG=$(git log -1 --pretty=%B)
           if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then
             echo "Last commit was created by AI bot; skipping conflict check."
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
+            echo "blocked_files=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -64,13 +70,17 @@ jobs:
           set -e
 
           if [ $EXIT_CODE -eq 2 ]; then
+            BLOCKED=$(grep -m1 '^BLOCKED_CONFLICT_FILES=' /tmp/resolve.log | cut -d= -f2- || true)
             echo "pushed_fix=blocked" >> "$GITHUB_OUTPUT"
+            echo "blocked_files=${BLOCKED}" >> "$GITHUB_OUTPUT"
             exit 0
           elif [ $EXIT_CODE -ne 0 ]; then
             echo "pushed_fix=failed" >> "$GITHUB_OUTPUT"
+            echo "blocked_files=" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
+          echo "blocked_files=" >> "$GITHUB_OUTPUT"
           if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
             git push origin "HEAD:${HEAD_REF}"
             echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
@@ -78,7 +88,7 @@ jobs:
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Dual-Model Re-Audit + Labels + Auto-Approve + Auto-Merge
+  # 2. AI Code Review + Dual-Model Re-Audit + Conflict Coach + Labels + Auto-Approve + Auto-Merge
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
@@ -93,7 +103,7 @@ jobs:
         with:
           ref: ${{ github.base_ref }}
 
-      - name: Fetch PR diff, changed files, and labels via GitHub API
+      - name: Fetch PR diff, changed files, labels, and existing comments via GitHub API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -101,6 +111,7 @@ jobs:
           gh pr diff "$PR_NUMBER" > /tmp/pr.diff
           gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
           gh pr view "$PR_NUMBER" --json labels -q '.labels[].name' > /tmp/pr_labels.txt
+          gh pr view "$PR_NUMBER" --json comments > /tmp/pr_comments.json
 
       - name: Run NVIDIA NIM AI Review (or Dual-Model Re-Audit for Approved Trust-Root Stitch PRs)
         id: review
@@ -123,7 +134,7 @@ jobs:
             python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false "$IS_STITCH"
           fi
 
-      - name: Post Review, Sync Labels, Scoped Trust-Root, Approve, & Auto-Merge
+      - name: Post Review, Coach Blocked Conflicts, Sync Labels, Approve, & Auto-Merge
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BOT_PAT: ${{ secrets.BOT_PAT }}
@@ -131,19 +142,29 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.resolve-conflicts.outputs.base_sha }}
           REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
+          BLOCKED_FILES: ${{ needs.resolve-conflicts.outputs.blocked_files }}
           REAUDIT_MODE: ${{ steps.review.outputs.reaudit_mode }}
         run: |
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
           from pathlib import Path
 
+          MAX_REWORK_REQUESTS = 10
+          MAX_SAME_FILE_STREAK = 3
+          STITCH_BOT_LOGINS = {"google-labs-stitch", "google-labs-stitch[bot]", "app/google-labs-stitch"}
+
           with open("/tmp/review.json", encoding="utf-8") as fh:
               data = json.load(fh)
+
+          with open("/tmp/pr_comments.json", encoding="utf-8") as fh:
+              existing_comments = json.load(fh).get("comments", []) or []
 
           changed_files = [
               line.strip().replace("\\", "/")
@@ -155,26 +176,58 @@ jobs:
           pr_author = os.environ["PR_AUTHOR"]
           head_ref = os.environ["HEAD_REF"]
           head_sha = os.environ["HEAD_SHA"]
+          base_sha = os.environ.get("BASE_SHA", "")
           repo = os.environ["REPO"]
           repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
+          blocked_files = [f.strip() for f in os.environ.get("BLOCKED_FILES", "").split(",") if f.strip()]
           reaudit_mode = os.environ.get("REAUDIT_MODE", "false") == "true"
           gh_token = os.environ["GITHUB_TOKEN"]
           bot_pat = os.environ.get("BOT_PAT") or gh_token
 
-          is_stitch = (
-              pr_author in ("google-labs-stitch", "google-labs-stitch[bot]")
-              or head_ref.startswith("stitch/")
-          )
+          is_strict_stitch = pr_author in STITCH_BOT_LOGINS
+          is_stitch = is_strict_stitch or head_ref.startswith("stitch/")
+
+          rework_comments = [
+              c
+              for c in existing_comments
+              if "<!-- hugur-ai-review -->" in (c.get("body") or "")
+              and "**Decision:** `REQUEST_CHANGES`" in (c.get("body") or "")
+          ]
+          prior_rework_count = len(rework_comments)
 
           decision = str(data.get("decision", "COMMENT")).upper()
+          diff_truncated = bool(data.get("diff_truncated", False))
           issues = data.get("issues", []) or []
           hard_protected = data.get("touched_protected_paths", []) or []
           scoped_trust = data.get("touched_scoped_trust_root_paths", []) or []
           dual_checked = bool(data.get("dual_model_checked", False))
           dual_passed = bool(data.get("dual_model_passed", False))
 
-          # Strict deterministic gate for scoped trust-root auto-labeling
+          issue_files_sig = ",".join(
+              sorted({
+                  re.sub(r"[\r\n<>]+", "", str(i.get("file", "?")))
+                  for i in issues
+                  if isinstance(i, dict)
+              })
+          ) or "general"
+
+          prev_sigs: list[str] = []
+          for c in rework_comments:
+              m = re.search(r"<!--\s*hugur-review-sig:([^>]+?)\s*-->", c.get("body") or "")
+              prev_sigs.append(m.group(1).strip() if m else "")
+
+          same_file_stuck = (
+              decision == "REQUEST_CHANGES"
+              and len(prev_sigs) >= MAX_SAME_FILE_STREAK
+              and all(s == issue_files_sig for s in prev_sigs[-MAX_SAME_FILE_STREAK:])
+          )
+          rework_capped = decision == "REQUEST_CHANGES" and (
+              prior_rework_count >= MAX_REWORK_REQUESTS or same_file_stuck
+          )
+          if rework_capped:
+              decision = "COMMENT"
+
           auto_trust_root = (
               bool(data.get("auto_trust_root_approved", False))
               and dual_checked
@@ -188,6 +241,7 @@ jobs:
               data.get("safe_to_auto_merge") is True
               and (reaudit_mode or not hard_protected)
               and conflict_status != "blocked"
+              and not rework_capped
           )
 
           issues_md = "\n".join(
@@ -199,6 +253,19 @@ jobs:
           if hard_protected and not reaudit_mode:
               notes.append(
                   f"> **Hard Security Gate:** Critical governance/security paths modified (`{', '.join(hard_protected)}`). Auto-trust-root, auto-approve, and auto-merge disabled; human review required."
+              )
+          if diff_truncated:
+              notes.append(
+                  "> **Large Diff Notice:** Diff exceeded 280,000 characters and was truncated. Automated rework requests (`REQUEST_CHANGES`) and auto-merge are disabled to prevent false-positive loops; human review required."
+              )
+          if rework_capped:
+              reason = (
+                  f"same file(s) (`{issue_files_sig}`) flagged {MAX_SAME_FILE_STREAK} times consecutively"
+                  if same_file_stuck
+                  else f"maximum of {MAX_REWORK_REQUESTS} automated `REQUEST_CHANGES` cycles reached"
+              )
+              notes.append(
+                  f"> **Anti-Loop Guard:** Pausing further automated rework pings ({reason}); human review required."
               )
           if dual_checked:
               if reaudit_mode and auto_trust_root:
@@ -215,33 +282,63 @@ jobs:
                   )
           if conflict_status == "blocked":
               notes.append(
-                  "> **Conflict Gate:** Merge conflicts exist in protected or non-auto-resolvable files. Manual conflict resolution required."
+                  "> **Conflict Gate:** Merge conflicts exist in protected, frozen, or multi-file paths. Requesting Stitch Loop / manual conflict resolution."
               )
 
           notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
+          sig_marker = f"<!-- hugur-review-sig:{issue_files_sig} -->\n" if decision == "REQUEST_CHANGES" else ""
+          attempt_footer = (
+              f"\n<sub>AI Review Rework Cycle: **{prior_rework_count + 1}/{MAX_REWORK_REQUESTS}**</sub>\n"
+              if decision == "REQUEST_CHANGES"
+              else ""
+          )
 
           body = (
               f"<!-- hugur-ai-review -->\n"
+              f"{sig_marker}"
               f"### 🤖 HUGUR AI PR Guardian Review\n"
               f"- **Model:** `{data.get('model_used')}`\n"
               f"- **Decision:** `{decision}` | **Risk:** `{data.get('risk_level')}` | **Auto-Merge Eligible:** `{can_auto_merge}`\n"
               f"{notes_block}\n"
               f"**Summary:** {data.get('summary')}\n\n"
               f"**Findings:**\n{issues_md}\n"
+              f"{attempt_footer}"
           )
 
-          # 1. Post Review Comment
+          # 1. Post Review Comment (BOT_PAT only on un-capped, non-truncated REQUEST_CHANGES)
           comment_env = os.environ.copy()
-          comment_env["GH_TOKEN"] = bot_pat if decision == "REQUEST_CHANGES" else gh_token
+          comment_env["GH_TOKEN"] = (
+              bot_pat if (decision == "REQUEST_CHANGES" and not diff_truncated and not rework_capped) else gh_token
+          )
           subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
 
-          # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN)
+          # 1b. If conflict was blocked on a strict Stitch PR, ping Stitch Loop once per base:head SHA to resolve it
+          pat_env = os.environ.copy()
+          pat_env["GH_TOKEN"] = bot_pat
+
+          if conflict_status == "blocked" and is_strict_stitch and blocked_files:
+              coach_marker = f"<!-- hugur-conflict-coach:{base_sha[:12]}:{head_sha[:12]} -->"
+              already_coached = any(coach_marker in (c.get("body") or "") for c in existing_comments)
+              if not already_coached:
+                  files_bullets = "\n".join(f"- `{f}`" for f in blocked_files[:25])
+                  extra = f"\n- _...and {len(blocked_files) - 25} more files_" if len(blocked_files) > 25 else ""
+                  coach_body = (
+                      f"{coach_marker}\n"
+                      f"### 🔀 Merge Conflict Resolution Needed (vs `master` `{base_sha[:8]}`)\n"
+                      f"Please merge `origin/master` into `{head_ref}` and cleanly resolve conflicts in:\n"
+                      f"{files_bullets}{extra}\n\n"
+                      "Preserve all latest `master` fixes alongside this PR's changes, run local verification gates, and push. "
+                      "If this PR is completely superseded by an already-merged PR on `master`, reply stating `superseded by #<PR>` and that it `can be safely closed`.\n"
+                  )
+                  subprocess.run(["gh", "pr", "comment", pr, "--body", coach_body], env=pat_env, check=False)
+
+          # 2. Auto-Manage Status & Subsystem Labels
           gh_env = os.environ.copy()
           gh_env["GH_TOKEN"] = gh_token
 
           status_defs = {
               "ai-approved": ("0e8a16", "Approved by HUGUR AI PR Guardian"),
-              "needs-human-review": ("d93f0b", "Protected files or blocked conflict; human review required"),
+              "needs-human-review": ("d93f0b", "Protected files, large diff, or rework cap; human review required"),
               "ai-changes-requested": ("fbca04", "AI PR Guardian requested code fixes"),
           }
           area_defs = {
@@ -257,7 +354,13 @@ jobs:
 
           if can_auto_merge:
               target_status = "ai-approved"
-          elif (hard_protected and not reaudit_mode) or conflict_status == "blocked" or (dual_checked and not dual_passed):
+          elif (
+              (hard_protected and not reaudit_mode)
+              or conflict_status == "blocked"
+              or (dual_checked and not dual_passed)
+              or diff_truncated
+              or rework_capped
+          ):
               target_status = "needs-human-review"
           elif decision == "REQUEST_CHANGES":
               target_status = "ai-changes-requested"
@@ -309,10 +412,7 @@ jobs:
                   cmd.extend(["--add-label", lbl])
               subprocess.run(cmd, env=gh_env, check=False)
 
-          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (if not already labeled)
-          pat_env = os.environ.copy()
-          pat_env["GH_TOKEN"] = bot_pat
-
+          # 3. Scoped Trust-Root Auto-Label via BOT_PAT
           if auto_trust_root and not reaudit_mode:
               lbl_res = subprocess.run(
                   ["gh", "pr", "edit", pr, "--add-label", "trust-root-approved"],
