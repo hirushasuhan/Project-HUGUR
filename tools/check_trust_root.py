@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,14 +37,22 @@ except ModuleNotFoundError:
     try:
         from hash_utils import sha256_file  # type: ignore[no-redef]
     except ModuleNotFoundError:
-        _hash_utils_spec = importlib.util.spec_from_file_location(
-            "tools.hash_utils", Path(__file__).resolve().parent / "hash_utils.py"
-        )
-        if _hash_utils_spec is None or _hash_utils_spec.loader is None:
-            raise
-        _hash_utils_mod = importlib.util.module_from_spec(_hash_utils_spec)
-        _hash_utils_spec.loader.exec_module(_hash_utils_mod)
-        sha256_file = _hash_utils_mod.sha256_file
+        _hash_utils_path = Path(__file__).resolve().parent / "hash_utils.py"
+        if _hash_utils_path.is_file():
+            _hash_utils_spec = importlib.util.spec_from_file_location(
+                "tools.hash_utils", _hash_utils_path
+            )
+            if _hash_utils_spec is None or _hash_utils_spec.loader is None:
+                raise
+            _hash_utils_mod = importlib.util.module_from_spec(_hash_utils_spec)
+            _hash_utils_spec.loader.exec_module(_hash_utils_mod)
+            sha256_file = _hash_utils_mod.sha256_file
+        else:
+            # Standalone single-file base-ref extraction (e.g., git show <base>:tools/check_trust_root.py)
+            def sha256_file(path: Path | str) -> str:
+                with open(path, "rb") as f:
+                    return hashlib.file_digest(f, "sha256").hexdigest().lower()
+
 
 # Ensure UTF-8 console output on Windows runners
 if hasattr(sys.stdout, "reconfigure"):
