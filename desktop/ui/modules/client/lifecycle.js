@@ -450,14 +450,30 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   } catch {
     return;
   }
-  if (!payload || typeof payload !== "object") return;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+
+  const shapeValidator =
+    typeof globalThis !== "undefined" &&
+    typeof globalThis.validateSsePayloadShape === "function"
+      ? globalThis.validateSsePayloadShape
+      : null;
+  if (shapeValidator) {
+    const check = shapeValidator(evName, payload);
+    if (!check || !check.valid) return;
+  }
 
   if (evName === "snapshot") {
     _lastStatusSnapshotAt = Date.now();
-    if (payload.health && typeof _lifecycleHooks.applyHealthStatusPayload === "function") _lifecycleHooks.applyHealthStatusPayload(payload.health);
-    if (payload.memory && typeof _lifecycleHooks.applyMemoryStatusPayload === "function") _lifecycleHooks.applyMemoryStatusPayload(payload.memory);
-    if (payload.office && typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function") _lifecycleHooks.applyOfficeStatusSnapshot(payload.office);
-    if (payload.update && payload.update.download_state) {
+    if (payload.health && typeof payload.health === "object" && typeof _lifecycleHooks.applyHealthStatusPayload === "function") {
+      _lifecycleHooks.applyHealthStatusPayload(payload.health);
+    }
+    if (payload.memory && typeof payload.memory === "object" && typeof _lifecycleHooks.applyMemoryStatusPayload === "function") {
+      _lifecycleHooks.applyMemoryStatusPayload(payload.memory);
+    }
+    if (payload.office && typeof payload.office === "object" && typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function") {
+      _lifecycleHooks.applyOfficeStatusSnapshot(payload.office);
+    }
+    if (payload.update && payload.update.download_state && typeof payload.update.download_state === "object") {
       const ds = payload.update.download_state;
       const updateActive = typeof _lifecycleHooks.isSoftwareUpdateActive === "function" && Boolean(_lifecycleHooks.isSoftwareUpdateActive());
       if ((updateActive || (ds.status && ds.status !== "idle")) && typeof _lifecycleHooks.applySoftwareUpdateState === "function") {
@@ -466,7 +482,7 @@ export function handleMultiplexedSseEvent(evName, rawData) {
     }
     if (payload.cowork && Array.isArray(payload.cowork.tasks)) {
       for (const t of payload.cowork.tasks) {
-        if (t && _trackedSoloCoworkTasks.has(t.task_id)) {
+        if (t && typeof t.task_id === "string" && _trackedSoloCoworkTasks.has(t.task_id)) {
           applyCoworkTaskEvent({ task_id: t.task_id, status: t.status, title: t.title, task: t });
         }
       }
@@ -479,15 +495,18 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   } else if (evName === "memory") {
     if (typeof _lifecycleHooks.applyMemoryStatusPayload === "function") _lifecycleHooks.applyMemoryStatusPayload(payload);
   } else if (evName === "office") {
+    if (typeof payload.run_id !== "string" || !payload.run_id) return;
     if (typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function") _lifecycleHooks.applyOfficeStatusSnapshot(payload);
   } else if (evName === "update") {
     const ds = payload.download_state || payload;
-    if (ds && typeof ds === "object" && typeof _lifecycleHooks.applySoftwareUpdateState === "function") {
+    if (ds && typeof ds === "object" && !Array.isArray(ds) && typeof _lifecycleHooks.applySoftwareUpdateState === "function") {
       _lifecycleHooks.applySoftwareUpdateState(ds);
     }
   } else if (evName === "cowork") {
+    if (typeof payload.task_id !== "string" || !payload.task_id) return;
     applyCoworkTaskEvent(payload);
   } else if (evName === "chat_job") {
+    if (typeof payload.task_id !== "string" || !payload.task_id) return;
     applyChatJobLifecycleEvent(payload);
   }
 }

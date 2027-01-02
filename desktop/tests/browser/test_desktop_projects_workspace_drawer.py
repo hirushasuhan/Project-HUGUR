@@ -576,6 +576,14 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                 );
             }"""
         )
+        self.page.wait_for_function(
+            """() => {
+                const sb = document.querySelector('.sidebar');
+                if (!sb || typeof sb.getAnimations !== 'function') return true;
+                return sb.getAnimations().every((a) => a.playState !== 'running');
+            }""",
+            timeout=5000,
+        )
 
     def test_05_responsive_stacking_below_768px_and_zero_horizontal_overflow_both_themes(
         self,
